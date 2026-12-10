@@ -30,7 +30,9 @@
 
 SnowAir 本体以 **Apache License 2.0** 开源；运行依赖定制版 Ling（含未公开实现），该分支不随仓库发布，因此不提供从源码直接构建。
 
-需要运行请使用 [Releases](https://github.com/CM-idea/SnowAir/releases) 中的 `SnowAir.exe`。
+需要运行请使用 [Releases](https://github.com/CM-idea/SnowAir/releases) 中的 `SnowAir-Lite.exe`。本次 Windows 验证基线及键鼠效果开启方法见 [Windows 试用说明](../docs/windows-testing.md)。
+
+本目录是 Windows 专用实现；当前没有可在 macOS 上编译的工程。新增原生 Mac 端的环境准备和构建交接要求见 [macOS 开发与编译准备](../docs/macos-build.md)，功能范围见 [macOS 移植基线](../docs/macos-port.md)。缺少定制 Ling 影响 Windows 基线重建，不是独立开发 Mac 原生端必须等待的前提。
 
 ## 命令行
 

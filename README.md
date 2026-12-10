@@ -17,6 +17,8 @@
   <span> · </span>
   <a tabindex="-1" href="Native/ARCHITECTURE.md">架构文档</a>
   <span> · </span>
+  <a tabindex="-1" href="docs/macos-build.md">macOS 开发准备</a>
+  <span> · </span>
   <a tabindex="-1" href="https://github.com/CM-idea/SnowAir/releases">发布说明</a>
 </h3>
 <p align="center">
@@ -38,7 +40,8 @@
 从区域截图、屏幕录制、演示画布到贴图、剪切板与图片编辑，SnowAir 内置日常截图所需的一整套工具：
 
 - 📸 **截图** — 区域、全屏与长截图，支持截图回溯与查找元素；长截图可滚动拼接长网页与聊天记录
-- 🎬 **屏幕录制** — 录制 MP4 或动图（WEBP/PNG），边录边标注、标完可鼠标穿透操作屏幕
+- 🎬 **屏幕录制** — 录制 MP4 或动图（GIF / WebP / APNG，APNG 扩展名为 PNG），边录边标注、标完可鼠标穿透操作屏幕
+- ⌨️ **录制键鼠显示** — 已有按键/组合键、鼠标按键与滚轮提示，以及点击波纹、光标缩放、高亮、轨迹与局部放大；在「功能设置 → 录屏」开启
 - 📝 **演示白板** — 全屏白板随时写画，可设纯色 / 图片 / PPT 背景；支持鼠标穿透与快照导出
 - 📌 **贴图 / 贴屏** — 画面钉在屏幕上跨屏对照，支持动图与历史；「快速贴屏」可把任意文件贴到屏幕调用
 - 🔍 **OCR/翻译** — 截图识别文字与翻译，支持倾斜 / 垂直文本、二维码、`Alt+C` 快捷浮层与离线使用
@@ -88,11 +91,15 @@ SnowAir 分为两个版本，共享同一套使用体验与功能布局：
 
 **Lite 版系统要求**：Windows 10 1809 以上 / 11，64 位；单文件免安装。
 
+本 fork 当前保留 Windows 实现，macOS 原生端尚未实现，暂时不能在 Mac 上直接编译。平台状态、环境准备和后续编译交接见 [macOS 开发与编译准备](docs/macos-build.md)，完整功能对齐范围见 [macOS 移植基线](docs/macos-port.md)。
+
 <details open>
 <summary><strong>软件下载</strong></summary>
 <br/>
 
 前往 [SnowAir Releases](https://github.com/CM-idea/SnowAir/releases)，展开 **Assets** 下载 `SnowAir-Lite.exe`，双击即可运行，无需安装。
+
+本次 Windows 验证基线为上游 [Lite v0.1.32](https://github.com/CM-idea/SnowAir/releases/tag/v0.1.32-lite)，[下载 Windows x64 EXE](https://github.com/CM-idea/SnowAir/releases/download/v0.1.32-lite/SnowAir-Lite.exe)。它是未修改的上游发行文件，不是本 fork 重新构建的版本。键鼠效果设置、录制与标注验证步骤见 [Windows 试用说明](docs/windows-testing.md)。
 
 配置、语言与插件默认在 `%AppData%\SnowAir\`；在 `SnowAir-Lite.exe` 同目录放一个空 `config.json` 即可整包便携，删掉即恢复默认。剪贴板、截图/录屏历史与上次选区属于本机数据，固定放在 `%AppData%\SnowAir\local.json`，不随配置同步；剪贴板历史可在「功能设置 → 其他功能 → 剪切板加密」加密存为同目录的 `local.fow`（DPAPI，绑定本机账户）。
 
@@ -144,6 +151,8 @@ SnowAir-Lite.exe --enter=tray        # 仅托盘，等同于默认行为
 ## 🛣️ 开发规划
 
 持续优化 Lite 版使用体验，完善 OCR / 翻译服务集成，并平稳推进专业版测试与开发。
+
+本 fork 的新增方向是独立 macOS 原生端，按当前 Lite 源码完整对齐功能，保留 Windows 实现。已有键鼠显示沿用原版行为，不额外依赖外置显示工具。当前阶段为源码分析与文档准备，尚无 macOS 工程、构建脚本或安装包；后续实现和实机验收以 [完整功能清单](docs/macos-port.md) 为准。
 
 ## ❤️ 轻雪社区
 
