@@ -6,7 +6,7 @@
 #include <cmath>
 #include <unordered_map>
 
-ShapeBase::ShapeBase(AnnotHost* win) :win{ win },
+ShapeBase::ShapeBase(AnnotHost* win) :win{ win }, isUndo{ false },
 	// 内圆直径 8、命中约 12
 	draggerSize{ 8.f * win->dpi },
 	hitPad{ 2.f * win->dpi }

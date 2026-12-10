@@ -6,6 +6,14 @@
 #include "Win/WinCap.h"
 #include "Win/CapVideo.h"
 #include "Tool/ToolVideo.h"
+#include "Tool/ToolCap.h"
+#include "Tool/ToolSub.h"
+#include "History.h"
+#include "Shape/ShapeBase.h"
+#include "Shape/ShapeRect.h"
+#include "Shape/ShapeEllipse.h"
+#include "Shape/ShapeArrow.h"
+#include "Win/CutMask.h"
 #include <fstream>
 #include <wincodec.h>
 
@@ -15,11 +23,33 @@
 namespace {
 std::ofstream report;
 UINT_PTR timer = 0;
-int phase = 0, attempts = 0;
+int phase = 0, attempts = 0, failures = 0;
 ULONGLONG started = 0;
 HWND pattern = nullptr;
 bool alternate = false;
-void log(const std::string& line) { report << line << std::endl; }
+void log(const std::string& line) {
+    if(line.starts_with("FAIL ")) ++failures;
+    report << line << std::endl;
+}
+template<class T> void checkFreshShape(AnnotHost* host, const char* name) {
+    // Reuse nonzero memory deliberately: an uninitialized undo flag can otherwise
+    // appear correct on a zero-filled heap and fail only in a later session.
+    alignas(T) unsigned char storage[sizeof(T)];
+    memset(storage,0xa5,sizeof(storage));
+    auto* shape=new(storage) T(host);
+    unsigned char undoBytes[sizeof(bool)]{};
+    memcpy(undoBytes,&shape->isUndo,sizeof(bool));
+    bool visible=true;
+    for(auto byte:undoBytes) visible=visible && byte==0;
+    log(std::string(visible ? "PASS fresh visible " : "FAIL fresh visible ")+name);
+    shape->~T();
+}
+Ling::Button* findButton(Ling::Node* node,const std::wstring& id) {
+    if(!node) return nullptr;
+    if(node->id==id && (node->typeMask() & Ling::Button::kTag)) return static_cast<Ling::Button*>(node);
+    for(auto& child:node->children) if(auto* b=findButton(child.get(),id)) return b;
+    return nullptr;
+}
 LRESULT CALLBACK patternProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if(m == WM_PAINT) {
         PAINTSTRUCT p{}; HDC dc = BeginPaint(h,&p);
@@ -60,7 +90,7 @@ void finish() {
     KillTimer(nullptr,timer);
     if(pattern) { DestroyWindow(pattern); pattern=nullptr; }
     report.close();
-    Ling::App::get()->quit();
+    Ling::App::get()->quit(failures);
 }
 void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
     try {
@@ -91,6 +121,40 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
         }
         if(phase==1) {
             auto* cap=WinCap::get(); if(!cap || !cap->hwnd || !IsWindow(cap->hwnd)) return;
+            if(app->args[L"--verify-workflow"]==L"annotation") {
+                auto* rectButton=cap->toolCap ? findButton(cap->toolCap->body.get(),L"rect") : nullptr;
+                if(!rectButton) { log("FAIL rectangle button absent"); finish(); return; }
+                rectButton->onClick(rectButton);
+                log("selected="+winrt::to_string(cap->getCurToolId())+" live="+std::to_string(cap->isAnnotating()));
+                checkFreshShape<ShapeRect>(cap,"rectangle");
+                checkFreshShape<ShapeEllipse>(cap,"ellipse");
+                checkFreshShape<ShapeArrow>(cap,"arrow");
+                std::vector<BYTE> baseline,drawn,undone,redone;
+                D2D1_SIZE_U size{};
+                const auto crop=cap->cutMask->maskRect;
+                const bool baseOk=cap->getAnnotPixels(baseline,size,&crop);
+                const POINT from{160-cap->x,150-cap->y}, to{390-cap->x,280-cap->y};
+                cap->onMouseDown(from,false);
+                log("after down shapes="+std::to_string(cap->history ? cap->history->shapes.size() : 0));
+                cap->onMouseMove(to);
+                cap->onMouseUp(to,false);
+                if(cap->history) for(auto& shape:cap->history->shapes) {
+                    auto r=shape->bounds();
+                    log("bounds="+std::to_string(r.left)+","+std::to_string(r.top)+","+std::to_string(r.right)+","+std::to_string(r.bottom));
+                }
+                log(cap->hasAnnotShapes() ? "PASS rectangle created" : "FAIL rectangle missing");
+                const bool drawOk=cap->getAnnotPixels(drawn,size,&crop);
+                log(baseOk && drawOk && drawn!=baseline ? "PASS rendered rectangle pixels" : "FAIL rendered rectangle pixels");
+                cap->history->undo();
+                const bool undoOk=cap->getAnnotPixels(undone,size,&crop);
+                log(undoOk && undone==baseline ? "PASS undo removes rectangle" : "FAIL undo pixels");
+                cap->history->redo();
+                const bool redoOk=cap->getAnnotPixels(redone,size,&crop);
+                log(redoOk && redone==drawn && drawn!=baseline ? "PASS redo restores rectangle" : "FAIL redo pixels");
+                if(redoOk) Util::saveToFile((Setting::get()->getDataPath()/L"rectangle-result.png").wstring(),size.width,size.height,redone.data());
+                if(app->args[L"--hold"]==L"true") { KillTimer(nullptr,timer); log("holding for visual inspection"); return; }
+                cap->close(); finish(); return;
+            }
             cap->startVideo();
             const bool selected=cap->runCommand(L"cmd_toggle_gif");
             const bool recording=cap->runCommand(L"cmd_record_toggle");
