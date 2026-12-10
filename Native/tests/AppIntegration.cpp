@@ -50,6 +50,47 @@ Ling::Button* findButton(Ling::Node* node,const std::wstring& id) {
     for(auto& child:node->children) if(auto* b=findButton(child.get(),id)) return b;
     return nullptr;
 }
+void checkRectInteraction(WinCap* cap) {
+    auto check=[](bool ok,const char* name) { log(std::string(ok ? "PASS " : "FAIL ")+name); };
+    auto* outer=cap->history->shapes.front().get();
+    cap->shapeHover=outer;
+    const auto before=outer->editSnapshot();
+    const float l=before[0],t=before[1],r=before[2],b=before[3],d=cap->dpi;
+    outer->mouseMove((l+r)/2,(t+b)/2);
+    check(outer->hoverDraggerIndex==-1,"hollow interior stays available for drawing");
+    outer->mouseMove(l+14*d,t+14*d);
+    check(outer->hoverDraggerIndex==-1,"corner-radius area does not steal drawing");
+    outer->mouseMove(r+12*d,t-12*d);
+    check(outer->hoverDraggerIndex==-1,"invisible rotation ring does not steal drawing");
+    outer->mouseMove(l+(r-l)*0.25f,t);
+    check(outer->hoverDraggerIndex==8,"rectangle stroke moves instead of resizing");
+    const D2D1_POINT_2F handles[]={{l,t},{(l+r)/2,t},{r,t},{r,(t+b)/2},{r,b},{(l+r)/2,b},{l,b},{l,(t+b)/2}};
+    bool handlesOk=true;
+    for(int i=0;i<8;++i) { outer->mouseMove(handles[i].x,handles[i].y); handlesOk=handlesOk && outer->hoverDraggerIndex==i; }
+    check(handlesOk,"eight resize handles");
+    const auto drag=[&](POINT a,POINT z) {
+        // This test feeds client events without moving the user's actual cursor.
+        // Separate gestures so the global-cursor double-click detector cannot
+        // mistake distinct recorded positions for a physical double click.
+        Sleep(GetDoubleClickTime()+1);
+        cap->onMouseMove(a); cap->onMouseDown(a,false); cap->onMouseMove(z); cap->onMouseUp(z,false);
+    };
+    drag(POINT{LONG(l+60),LONG(t+40)},POINT{LONG(l+130),LONG(t+80)});
+    check(cap->history->shapes.size()==2 && outer->editSnapshot()==before,"draw nested rectangle without moving outer frame");
+    if(cap->history->shapes.size()!=2) return;
+    drag(POINT{LONG(l+40),LONG(t)},POINT{LONG(l+50),LONG(t+15)});
+    const auto moved=outer->editSnapshot();
+    check(moved[0]==l+10 && moved[1]==t+15 && moved[2]==r+10 && moved[3]==b+15,"drag stroke moves frame without resizing");
+    drag(POINT{LONG(moved[2]),LONG(moved[3])},POINT{LONG(moved[2]+20),LONG(moved[3]+10)});
+    const auto resized=outer->editSnapshot();
+    check(resized[0]==moved[0] && resized[1]==moved[1] && resized[2]==moved[2]+20 && resized[3]==moved[3]+10 && resized[4]==0,"resize keeps opposite corner and angle fixed");
+    cap->toolCap->cancelSelect();
+    cap->shapeHover=outer;
+    outer->mouseMove(resized[0]+14*d,resized[1]+14*d);
+    check(outer->hoverDraggerIndex==10,"corner editing retained outside drawing mode");
+    outer->mouseMove(resized[2]+12*d,resized[1]-12*d);
+    check(outer->hoverDraggerIndex==9,"rotation retained outside drawing mode");
+}
 LRESULT CALLBACK patternProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if(m == WM_PAINT) {
         PAINTSTRUCT p{}; HDC dc = BeginPaint(h,&p);
@@ -121,7 +162,7 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
         }
         if(phase==1) {
             auto* cap=WinCap::get(); if(!cap || !cap->hwnd || !IsWindow(cap->hwnd)) return;
-            if(app->args[L"--verify-workflow"]==L"annotation") {
+            if(app->args[L"--verify-workflow"]==L"annotation" || app->args[L"--verify-workflow"]==L"rect-interaction") {
                 auto* rectButton=cap->toolCap ? findButton(cap->toolCap->body.get(),L"rect") : nullptr;
                 if(!rectButton) { log("FAIL rectangle button absent"); finish(); return; }
                 rectButton->onClick(rectButton);
@@ -151,6 +192,10 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
                 cap->history->redo();
                 const bool redoOk=cap->getAnnotPixels(redone,size,&crop);
                 log(redoOk && redone==drawn && drawn!=baseline ? "PASS redo restores rectangle" : "FAIL redo pixels");
+                if(app->args[L"--verify-workflow"]==L"rect-interaction") {
+                    checkRectInteraction(cap);
+                    cap->getAnnotPixels(redone,size,&crop);
+                }
                 if(redoOk) Util::saveToFile((Setting::get()->getDataPath()/L"rectangle-result.png").wstring(),size.width,size.height,redone.data());
                 if(app->args[L"--hold"]==L"true") { KillTimer(nullptr,timer); log("holding for visual inspection"); return; }
                 cap->close(); finish(); return;
@@ -181,3 +226,4 @@ void StartAppIntegrationTest() {
     log("integration started");
     timer=SetTimer(nullptr,0,200,tick);
 }
+int AppIntegrationExitCode(int normalCode) { return failures ? failures : normalCode; }

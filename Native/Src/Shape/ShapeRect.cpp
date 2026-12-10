@@ -310,13 +310,14 @@ void ShapeRect::paint(ID2D1DeviceContext* ctx)
 
 void ShapeRect::paintDragger(ID2D1DeviceContext* ctx)
 {
-	// 选框 + 四角 + 圆角点；旋转改为「角外一圈悬停」，不再有独立旋转柄
+    const bool drawingRect = kind_ == Rect && win->getCurToolId() == L"rect";
 	withRotation(ctx, [&] {
 		ctx->DrawRectangle(selectionRect(rect), brushHandleBorder.Get(), win->dpi, selectionStroke());
-		static const int corners[] = { 0, 2, 4, 6 };
-		for (int i : corners) paintHandle(ctx, draggers[i]);
+        // While drawing, every resize target is visible; the remaining stroke
+        // moves the frame. Advanced handles stay available in selection mode.
+        for (int i = 0; i < 8; i += drawingRect ? 1 : 2) paintHandle(ctx, draggers[i]);
 		// 圆角点：四角内侧各一个（只有矩形有圆角）
-		if (hasCornerDots()) {
+		if (hasCornerDots() && !drawingRect) {
 			const float inset = 14.f * win->dpi;
 			static const int dotCorners[4]{ 0, 2, 4, 6 };
 			for (int i = 10; i <= 13; i++) {
@@ -497,6 +498,28 @@ void ShapeRect::mouseMove(const float x, const float y)
 	if (!isSelected()) dotCorner = -1; // 取消选中后，圆角点回到"整体调整"态
 	float lx, ly;
 	toLocal(x, y, lx, ly);
+    if (kind_ == Rect && win->getCurToolId() == L"rect") {
+        // Drawing mode: hollow interiors and invisible corner regions must not
+        // intercept a new rectangle. Resize only at the eight visible handles.
+        if (isSelected()) {
+            updateDraggers();
+            const float hit = 6.f * win->dpi;
+            float nearest = (std::numeric_limits<float>::max)();
+            for (int i = 0; i < 8; ++i) {
+                const auto& handle = draggers[i];
+                const float dx = lx - (handle.left + handle.right) * 0.5f;
+                const float dy = ly - (handle.top + handle.bottom) * 0.5f;
+                const float distance = dx * dx + dy * dy;
+                if (std::abs(dx) <= hit && std::abs(dy) <= hit && distance < nearest) {
+                    nearest = distance;
+                    hoverDraggerIndex = i;
+                }
+            }
+            if (hoverDraggerIndex >= 0) return;
+        }
+        if (hitShapeLocal(lx, ly, isFill)) hoverDraggerIndex = 8;
+        return;
+    }
 	// 圆角点最优先（它在四角内侧，不能被角缩放/框内移动抢走）
 	if (isSelected() && hasCornerDots()) {
 		const int dot = hitCornerDot(lx, ly, rect);
