@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "Security/DesktopFileAccess.h"
 #include <wincodec.h>
 #include <d2d1_3.h>
 #include <shobjidl.h>
@@ -960,6 +961,12 @@ std::vector<BYTE> Util::scaleBGRA(const BYTE* src, int sw, int sh, int dw, int d
 	return out;
 }
 
+bool Util::addRecordedFileToClipboard(const std::wstring& path)
+{
+    const auto readablePath = DesktopFileAccess::prepareClipboardFile(path);
+    return !readablePath.empty() && addFilesToClipboard({readablePath.wstring()});
+}
+
 void Util::addFileToClipboard(const std::wstring& filePath)
 {
 	(void)addFilesToClipboard({ filePath });
@@ -1824,7 +1831,8 @@ void Util::copyHistoryFileToClipboard(const std::wstring& historyId)
 {
 	auto path = findHistoryFilePath(historyId);
 	if (path.empty()) return;
-	addFileToClipboard(path);
+	if (!addRecordedFileToClipboard(path))
+		MessageBoxW(nullptr, L"文件无法复制到当前用户的剪贴板，请检查文件是否存在及保存目录权限。", L"SnowAir", MB_OK | MB_ICONWARNING);
 }
 
 bool Util::pinHistoryFile(const std::wstring& historyId)
@@ -1847,13 +1855,10 @@ bool Util::pinHistoryFile(const std::wstring& historyId)
 
 std::filesystem::path Util::defaultOutputDir()
 {
-	PWSTR pictures{ nullptr };
-	if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pictures)) || !pictures) {
-		if (pictures) CoTaskMemFree(pictures);
-		return {};
-	}
-	std::filesystem::path dir{ pictures };
-	CoTaskMemFree(pictures);
+	// An elevated process may belong to a different administrator account.
+	// Recordings must default to the account running the interactive desktop.
+	auto dir = DesktopFileAccess::knownFolder(FOLDERID_Pictures);
+	if (dir.empty()) return {};
 	dir.append(L"SnowAir");
 	return dir;
 }
@@ -2044,6 +2049,14 @@ std::wstring Util::commitRecordedFile(const std::wstring& tempPath)
 	std::filesystem::path tar = dir / makeName(1);
 	for (int n = 2; std::filesystem::exists(tar, ec) && n < 1000; ++n) tar = dir / makeName(n);
 
+	// Private administrator temp files retain their ACL when moved, even into the
+	// desktop user's Pictures folder. Create a new file inheriting the destination
+	// ACL instead; never broaden permissions on the source or its parent folder.
+	if (!DesktopFileAccess::readable(src)) {
+		if (!DesktopFileAccess::copyWithInheritedAccess(src, tar)) return {};
+		DeleteFileW(src.c_str());
+		return tar.wstring();
+	}
 	// 同一卷直接改名，跨卷由系统复制+删除；都失败时退回 CopyFile 再删源
 	if (MoveFileExW(src.c_str(), tar.c_str(), MOVEFILE_COPY_ALLOWED)) return tar.wstring();
 	if (CopyFileW(src.c_str(), tar.c_str(), TRUE)) {

@@ -14,6 +14,7 @@
 #include <oleacc.h>
 #include <UIAutomationClient.h>
 #include "Setting.h"
+#include "Win/AnimationFrame.h"
 #include "Security/FowStore.h"
 #include "Ocr/PluginPaths.h"
 #include "Ocr/ClipboardOcr.h"
@@ -1253,6 +1254,14 @@ void Setting::setRunAsAdmin(bool on)
 
 std::filesystem::path Setting::initDataPath()
 {
+    // Optional isolated profile for regression tests / side-by-side portable use.
+    wchar_t overridePath[32768]{};
+    const DWORD count = GetEnvironmentVariableW(L"SNOWAIR_DATA_DIR", overridePath, 32768);
+    if (count > 0 && count < 32768) {
+        std::filesystem::path isolated{overridePath};
+        if (isolated.is_absolute()) return isolated.lexically_normal();
+    }
+
     PWSTR pathTmp;
     auto hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &pathTmp);
     if (FAILED(hr)) {
@@ -1283,6 +1292,11 @@ std::filesystem::path Setting::initConfigPath()
 
 std::filesystem::path Setting::initCachePath()
 {
+    wchar_t overridePath[32768]{};
+    const DWORD count = GetEnvironmentVariableW(L"SNOWAIR_DATA_DIR", overridePath, 32768);
+    if (count > 0 && count < 32768 && std::filesystem::path(overridePath).is_absolute())
+        return std::filesystem::path(overridePath) / L"Cache";
+
     // 缓存（缩略图/封面、剪贴板图片）不属于配置，放本机 LocalAppData：
     // Roaming 在域环境/漫游配置下会被同步，几百 MB 的图片没必要跟着走。
     PWSTR local = nullptr;
@@ -2299,7 +2313,7 @@ void Setting::restoreFunctionRecordDefaults()
 {
 	setVideoQuality(4);
 	setVideoFps(0);
-	setGifQuality(1);
+	setGifQuality(AnimationFrame::OriginalResolution);
 	setGifFps(1);
 	setGifFormat(0);
 	setRecordMic(0);
@@ -2382,7 +2396,7 @@ bool Setting::functionScreenshotAtDefaults()
 
 bool Setting::functionRecordAtDefaults()
 {
-	return getVideoQuality() == 4 && getVideoFps() == 0 && getGifQuality() == 1
+	return getVideoQuality() == 4 && getVideoFps() == 0 && getGifQuality() == AnimationFrame::OriginalResolution
 		&& getGifFps() == 1 && getGifFormat() == 0 && getRecordMic() == 0
 		&& getVideoEncoder() == 0 && getEncodeSpeed() == 1 && getHwAccel()
 		&& getHideToolbarInRecord() && getKeyOverlayPos() == kKeyOverlayNone && !getSelFollowMouse()
@@ -2425,7 +2439,7 @@ int Setting::getVideoQuality() { return featInt(L"videoQuality", 4); }
 void Setting::setVideoQuality(int v) { setFeatInt(L"videoQuality", v); }
 int Setting::getVideoFps() { return featInt(L"videoFps", 0); }
 void Setting::setVideoFps(int v) { setFeatInt(L"videoFps", v); }
-int Setting::getGifQuality() { return featInt(L"gifQuality", 1); }
+int Setting::getGifQuality() { return featInt(L"gifQuality", AnimationFrame::OriginalResolution); }
 void Setting::setGifQuality(int v) { setFeatInt(L"gifQuality", v); }
 int Setting::getGifFps() { return featInt(L"gifFps", 1); }
 void Setting::setGifFps(int v) { setFeatInt(L"gifFps", v); }

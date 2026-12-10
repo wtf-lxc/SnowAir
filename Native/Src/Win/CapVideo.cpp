@@ -53,7 +53,11 @@ namespace {
     // 录制界面的窗口是 WS_EX_TOPMOST 的，弹框得跟上，不然会被压在后面看不见
     void showRecordError(const std::wstring& text, const std::wstring& title)
     {
-        MessageBoxW(nullptr, text.data(), title.data(), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        // Never keep the capture thread alive waiting for a dialog while the UI joins it.
+        auto* app = Ling::App::get();
+        if (app) app->dq.TryEnqueue([text, title]() {
+            MessageBoxW(nullptr, text.data(), title.data(), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        });
     }
 
     // 可能管着录制区域那块屏的 (适配器, 输出) 组合
@@ -616,19 +620,15 @@ void CapVideo::startGif()
     static const wchar_t* kGifExt[]{ L"gif", L"webp", L"png" };
     gifParam->format = gifFmt;
     gifParam->path = recordTempPath(kGifExt[gifFmt]);
-    // 「功能设置 → 录制 → 动图帧率」：10 / 15 / 24
-    static const int kGifFps[]{ 10, 15, 24 };
-    gifParam->fps = (UINT)kGifFps[std::clamp(Setting::get()->getGifFps(), 0, 2)];
-    // 「动图分辨率」：480P / 720P / 1080P，只缩不放
-    static const int kGifMaxH[]{ 480, 720, 1080 };
-    const int gifMaxH = kGifMaxH[std::clamp(Setting::get()->getGifQuality(), 0, 2)];
-    if (gifParam->h > gifMaxH) {
-        const double f = (double)gifMaxH / gifParam->h;
-        gifParam->outW = std::max(2, (int)(gifParam->w * f + 0.5) & ~1);
-        gifParam->outH = gifMaxH & ~1;
-        if (gifParam->outW > gifParam->w) gifParam->outW = gifParam->w;
-        if (gifParam->outH > gifParam->h) gifParam->outH = gifParam->h;
-    }
+    // Append choices to preserve existing stored indices.
+    static const int kGifFps[]{ 10, 15, 24, 30, 60 };
+    gifParam->fps = (UINT)kGifFps[std::clamp(Setting::get()->getGifFps(), 0, 4)];
+    // GIF/WebP/APNG preserve every selected pixel in native-resolution mode.
+    // Unlike MP4, these formats do not require even dimensions.
+    const auto output = AnimationFrame::outputSize(gifParam->w, gifParam->h,
+        Setting::get()->getGifQuality());
+    gifParam->outW = output.width;
+    gifParam->outH = output.height;
     captureThread = std::jthread([this](std::stop_token st) {
         VideoGif::createGif(gifParam.get());
     });

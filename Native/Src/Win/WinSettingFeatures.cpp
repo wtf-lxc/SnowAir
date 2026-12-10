@@ -1181,10 +1181,10 @@ void WinSettingFeatures::buildRecord(Ling::Node* p)
 		{ L"24", L"30", L"60", L"15", L"10", L"5" }, s->getVideoFps(),
 		[](int i, const std::wstring&) { Setting::get()->setVideoFps(i); }, true);
 	SettingUi::selectRow(g, Lang::get(L"setting.fnRecGifQuality"),
-		{ L"480P", L"720P", L"1080P" }, s->getGifQuality(),
+		{ L"480P", L"720P", L"1080P", Lang::get(L"setting.fnRecOriginalResolution") }, s->getGifQuality(),
 		[](int i, const std::wstring&) { Setting::get()->setGifQuality(i); }, true);
 	SettingUi::selectRow(g, Lang::get(L"setting.fnRecGifFps"),
-		{ L"10", L"15", L"24" }, s->getGifFps(),
+		{ L"10", L"15", L"24", L"30", L"60" }, s->getGifFps(),
 		[](int i, const std::wstring&) { Setting::get()->setGifFps(i); }, true);
 	SettingUi::selectRow(g, Lang::get(L"setting.fnRecGifFormat"),
 		{ L"GIF (*.gif)", L"WebP (*.webp)", L"APNG (*.png)" }, std::clamp(s->getGifFormat(), 0, 2),

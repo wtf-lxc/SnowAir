@@ -1293,9 +1293,13 @@ void WinCap::demoRecFinish()
 	if (!path.empty()) {
 		// 同录屏收尾：先落到「录屏文件路径」，剪贴板贴这份稳定文件
 		auto tarPath = Util::commitRecordedFile(path);
-		Util::addFileToClipboard(tarPath.empty() ? path : tarPath);
+		const auto& savedPath = tarPath.empty() ? path : tarPath;
+		if (!Util::addRecordedFileToClipboard(savedPath)) {
+			const auto message = L"录制已保存，但复制到剪贴板失败。文件：\n" + savedPath;
+			MessageBoxW(hwnd, message.c_str(), L"SnowAir", MB_OK | MB_ICONWARNING);
+		}
 		// 登记进历史，否则历史页只能按目录扫描把它当「其他」里的用户文件
-		if (!tarPath.empty()) addRecordHistory(tarPath, dur);
+		addRecordHistory(savedPath, dur);
 	}
 	exitDemoCanvas();
 }

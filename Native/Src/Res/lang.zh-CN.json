@@ -544,6 +544,7 @@
     "fnRecQuality": "最高分辨率",
     "fnRecFps": "视频帧率",
     "fnRecGifQuality": "动图最高分辨率",
+    "fnRecOriginalResolution": "原始分辨率（不缩放）",
     "fnRecGifFps": "动图帧率",
     "fnRecGifFormat": "动图格式",
     "fnRecMic": "麦克风",

@@ -699,8 +699,13 @@ void ToolVideo::saveFile()
 	if (!tarPath.empty() && CopyFile(srcPath.data(), tarPath.data(), false)) {
 		Util::rememberSaveDir(true, tarPath);
 		addRecordHistory(tarPath, totalSeconds);
+        DeleteFile(srcPath.data());
 	}
-	DeleteFile(srcPath.data());
+    else {
+        auto retained = Util::commitRecordedFile(srcPath);
+        addRecordHistory(retained.empty() ? srcPath : retained, totalSeconds);
+        if (!tarPath.empty()) MessageBoxW(nullptr, L"保存失败，录制文件已保留在历史记录中。", L"SnowAir", MB_OK | MB_ICONWARNING);
+    }
 	win->close();
 }
 
@@ -745,9 +750,13 @@ void ToolVideo::finishRecord(bool toClipboard)
 		if (!srcPath.empty()) {
 			// 剪贴板里要贴的是落在「录屏文件路径」里的成片，不是临时目录里的半成品
 			auto tarPath = Util::commitRecordedFile(srcPath);
-			Util::addFileToClipboard(tarPath.empty() ? srcPath : tarPath);
+            const auto& savedPath = tarPath.empty() ? srcPath : tarPath;
+            if (!Util::addRecordedFileToClipboard(savedPath)) {
+                auto message = L"录制已保存，但复制到剪贴板失败。文件：\n" + savedPath;
+                MessageBoxW(nullptr, message.c_str(), L"SnowAir", MB_OK | MB_ICONWARNING);
+            }
 			// 登记进历史，否则历史页只能按目录扫描把它当「其他」里的用户文件
-			if (!tarPath.empty()) addRecordHistory(tarPath, totalSeconds);
+			addRecordHistory(savedPath, totalSeconds);
 		}
 	}
 	else {

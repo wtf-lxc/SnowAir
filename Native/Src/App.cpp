@@ -542,7 +542,14 @@ App::App()
     // 还指着老 exe，这里按当前 exe 重登记一次把它接管过来（路径没变则什么都不做）。
     Setting::get()->takeOverAutoStart();
 
-    if (autoQuit) {
+    const auto entry = app->args.find(L"--enter");
+    if (entry != app->args.end() && entry->second == L"settings") {
+        app->args.erase(entry);
+        if (!autoQuit) Tray::init();
+        // Queue until App::init has installed the application singleton.
+        app->dq.TryEnqueue([]() { WinSetting::init(); });
+    }
+    else if (autoQuit) {
         WinCap::init();
     }
     else {

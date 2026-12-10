@@ -17,6 +17,8 @@
 #include "CursorDraw.h"
 #include "LensSceneTap.h"
 #include "MouseFxDraw.h"
+#include "RecordingTiming.h"
+#include "AnimationFrame.h"
 
 namespace VideoGif {
 
@@ -96,47 +98,7 @@ namespace VideoGif {
     // 光标不在这里画：统一由 grabFrame 在镜头之后用 CursorDraw 叠加，
     // 这样 GIF / MP4 只有一份光标画法（单色光标反色像素也不会消失）。
 
-    // BGRA(sw×sh) → RGB(dw×dh)。尺寸相同则逐像素转换，否则面积平均缩小。
-    inline void bgraToRgbScaled(const unsigned char* bgra, int sw, int sh,
-        unsigned char* rgb, int dw, int dh)
-    {
-        if (dw == sw && dh == sh) {
-            for (int row = 0; row < dh; ++row) {
-                const unsigned char* s = bgra + (size_t)row * sw * 4;
-                unsigned char* d = rgb + (size_t)row * dw * 3;
-                for (int col = 0; col < dw; ++col) {
-                    d[col * 3 + 0] = s[col * 4 + 2];
-                    d[col * 3 + 1] = s[col * 4 + 1];
-                    d[col * 3 + 2] = s[col * 4 + 0];
-                }
-            }
-            return;
-        }
-        for (int j = 0; j < dh; ++j) {
-            int sy0 = (int)((long long)j * sh / dh);
-            int sy1 = (int)(((long long)(j + 1) * sh + dh - 1) / dh);
-            if (sy1 <= sy0) sy1 = sy0 + 1;
-            if (sy1 > sh) sy1 = sh;
-            unsigned char* d = rgb + (size_t)j * dw * 3;
-            for (int i = 0; i < dw; ++i) {
-                int sx0 = (int)((long long)i * sw / dw);
-                int sx1 = (int)(((long long)(i + 1) * sw + dw - 1) / dw);
-                if (sx1 <= sx0) sx1 = sx0 + 1;
-                if (sx1 > sw) sx1 = sw;
-                unsigned int b = 0, g = 0, r = 0, n = 0;
-                for (int y = sy0; y < sy1; ++y) {
-                    const unsigned char* s = bgra + ((size_t)y * sw + sx0) * 4;
-                    for (int x = sx0; x < sx1; ++x) {
-                        b += s[0]; g += s[1]; r += s[2];
-                        s += 4; ++n;
-                    }
-                }
-                d[i * 3 + 0] = (unsigned char)(r / n);
-                d[i * 3 + 1] = (unsigned char)(g / n);
-                d[i * 3 + 2] = (unsigned char)(b / n);
-            }
-        }
-    }
+    using AnimationFrame::bgraToRgbScaled;
 
     // 抓一帧（区域 param->x/y/w/h）并缩放到 rgb_buffer（ow×oh）
     // dibBits 是 BitBlt 目标 DIB 区段里的像素（32 位、top-down），直接拷出来用；
@@ -566,8 +528,8 @@ namespace VideoGif {
             d[4] = 0; d[5] = 0;          // 循环次数 0 = 无限
             appendRiffChunk(body, "ANIM", d, 6);
         }
-        const unsigned int durMs = (fps > 0) ? (unsigned int)(1000.0 / fps + 0.5) : 100u;
         for (size_t i = 0; i < frames.size(); ++i) {
+            const auto durMs = RecordingTiming::frameDelay(i, fps > 0 ? fps : 10, 1000);
             std::vector<unsigned char> anmf;
             unsigned char hdr[16]{};
             putLe24(hdr + 0, 0);                     // 帧左上角 x / 2
@@ -603,11 +565,11 @@ namespace VideoGif {
         std::vector<unsigned char> bgra_buffer((size_t)param->w * 4 * param->h);
         std::vector<unsigned char> rgb_buffer((size_t)ow * oh * 3);
         std::vector<std::vector<unsigned char>> frames;
-        const int delayMs = std::max(2, (int)(1000.0 / param->fps + 0.5));
+        const double delayMs = 1000.0 / (param->fps > 0 ? param->fps : 10);
         CaptureTick tick;
         while (!param->isFinish) {
             if (param->isPaused) { Sleep(50); tick.reset(); continue; }
-            tick.waitNext(std::chrono::milliseconds(delayMs));
+            tick.waitNext(std::chrono::duration<double, std::milli>(delayMs));
             grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh);
             std::vector<unsigned char> chunks;
             if (!encodeWebpFrame(rgb_buffer.data(), ow, oh, chunks)) break;
@@ -643,9 +605,7 @@ namespace VideoGif {
         }
         CGIFrgb_FrameConfig fconfig = { 0 };
         fconfig.fmtChan = CGIF_CHAN_FMT_RGB;
-        fconfig.delay = static_cast<uint16_t>(std::max(2, static_cast<int>(100.0 / param->fps + 0.5)));
         fconfig.attrFlags = CGIF_RGB_FRAME_ATTR_NO_DITHERING;
-        const int actualDelayMs = fconfig.delay * 10;
         GdiFrameTarget frame;
         if (!frame.create(param->w, param->h)) {
             cgif_rgb_close(pGIF);
@@ -656,8 +616,9 @@ namespace VideoGif {
         std::vector<unsigned char> bgra_buffer((size_t)param->w * 4 * param->h);
         std::vector<unsigned char> rgb_buffer((size_t)ow * oh * 3);
         int frameCount = 0;
-        // GIF 的帧延时只能按 10ms 量化，采集节拍必须跟最终写入的延时一致，
-        // 否则成片会比真实时间快/慢（原来按 1000/fps 睡、写入按 10ms 取整）。
+        // Quantize absolute frame timestamps, not each interval independently.
+        // 60 FPS alternates 10/20 ms; some players clamp 10 ms to a longer delay.
+        const double frameMs = 1000.0 / (param->fps > 0 ? param->fps : 10);
         CaptureTick tick;
         while (!param->isFinish) {
             if (param->isPaused) {
@@ -665,9 +626,10 @@ namespace VideoGif {
                 tick.reset();
                 continue;
             }
-            tick.waitNext(std::chrono::milliseconds(actualDelayMs));
+            tick.waitNext(std::chrono::duration<double, std::milli>(frameMs));
             grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh);
             fconfig.pImageData = rgb_buffer.data();
+            fconfig.delay = static_cast<uint16_t>(RecordingTiming::frameDelay(frameCount, param->fps, 100));
             // 写盘失败（磁盘满/回调出错）直接收尾，别继续抓一堆编不进去的帧。
             if (cgif_rgb_addframe(pGIF, &fconfig) < 0) {
                 param->failed = true;

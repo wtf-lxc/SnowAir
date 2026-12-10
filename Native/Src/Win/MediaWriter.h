@@ -137,6 +137,7 @@ public:
         audioStream_ = audioStream;
         videoPool_ = videoPool;
         closing_ = false;
+        aborting_ = false;
         failed_ = false;
         finalHr_ = S_OK;
         queue_.clear();
@@ -177,6 +178,7 @@ public:
 
     void Abort()
     {
+        aborting_.store(true, std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             closing_ = true;
@@ -266,6 +268,7 @@ private:
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [this]() { return closing_ || failed_ || !queue_.empty(); });
+                if (aborting_.load(std::memory_order_acquire)) break;
                 if (queue_.empty())
                 {
                     if (closing_ || failed_) break;
@@ -296,8 +299,9 @@ private:
             }
         }
 
-        if (!failed_.load(std::memory_order_acquire) && sink)
+        if (!aborting_.load(std::memory_order_acquire) && !failed_.load(std::memory_order_acquire) && sink)
             finalHr_ = sink->Finalize();
+        if (FAILED(finalHr_)) failed_.store(true, std::memory_order_release);
 
         if (videoPool_)
         {
@@ -329,5 +333,6 @@ private:
     bool closing_ = false;
     bool started_ = false;
     std::atomic<bool> failed_{ false };
+    std::atomic<bool> aborting_{ false };
     HRESULT finalHr_ = S_OK;
 };

@@ -544,6 +544,7 @@
     "fnRecQuality": "Max Resolution",
     "fnRecFps": "Video Frame Rate",
     "fnRecGifQuality": "GIF Max Resolution",
+    "fnRecOriginalResolution": "Original resolution (no scaling)",
     "fnRecGifFps": "GIF Frame Rate",
     "fnRecGifFormat": "GIF Format",
     "fnRecMic": "Microphone",

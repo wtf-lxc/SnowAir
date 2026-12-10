@@ -59,6 +59,8 @@ public:
 	// 多文件版本（剪切板历史里的「N 个文件」条目复制回剪切板）。
 	// 只写入实际存在的路径；返回是否成功写入 CF_HDROP。
 	static bool addFilesToClipboard(const std::vector<std::wstring>& paths, bool cut = false);
+	// Recording completion: publish a file readable by the interactive desktop user.
+	static bool addRecordedFileToClipboard(const std::wstring& path);
 	// 剪切板里能当图片用的内容 → 文件路径列表：
 	//   · 资源管理器里复制的图片文件 → 原路径（和拖放完全一样）；
 	//   · 位图（PNG / CF_DIBV5 / CF_DIB / CF_BITMAP）→ 落到 %TEMP%\SnowAir 下的 PNG。

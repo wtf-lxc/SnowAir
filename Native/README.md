@@ -16,7 +16,7 @@
 | [`Src/`](Src/) | 主程序源码 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **架构速查**（Ling 框架 / SettingUi 浮层 / WinSetting 布局 / 待修 BUG），改代码前先读 |
 | [`Lang/`](Lang/) | 多语言 JSON |
-| `deps/Ling/` | 定制版 Ling GUI 框架（未随仓库发布） |
+| `vendor/Ling/` | 基于公开版 Ling 补写的兼容框架 |
 
 ## 开发环境
 
@@ -28,11 +28,9 @@
 
 ## 构建说明
 
-SnowAir 本体以 **Apache License 2.0** 开源；运行依赖定制版 Ling（含未公开实现），该分支不随仓库发布，因此不提供从源码直接构建。
+本 fork 可用 CMake 构建，完整步骤和固定依赖版本见 [Windows 构建说明](../docs/windows-build.md)。输出 `SnowAir-Compat-0.1.32.4.exe`，保留原版 Lite 应用源码和功能入口。原 `.slnx/.vcxproj` 仍是上游私有依赖构建路线，请使用 CMake。
 
-需要运行请使用 [Releases](https://github.com/CM-idea/SnowAir/releases) 中的 `SnowAir-Lite.exe`。本次 Windows 验证基线及键鼠效果开启方法见 [Windows 试用说明](../docs/windows-testing.md)。
-
-本目录是 Windows 专用实现；当前没有可在 macOS 上编译的工程。新增原生 Mac 端的环境准备和构建交接要求见 [macOS 开发与编译准备](../docs/macos-build.md)，功能范围见 [macOS 移植基线](../docs/macos-port.md)。缺少定制 Ling 影响 Windows 基线重建，不是独立开发 Mac 原生端必须等待的前提。
+本目录是 Windows 专用实现；macOS 原生端尚未实现。环境准备见 [macOS 开发与编译准备](../docs/macos-build.md)，功能范围见 [macOS 移植基线](../docs/macos-port.md)。
 
 ## 命令行
 

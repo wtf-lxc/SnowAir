@@ -17,7 +17,7 @@
 
 ## 当前构建约束
 
-`README.md` 的“开源范围”和 `Native/README.md` 的“构建说明”明确指出，定制版 Ling 未公开，仓库不提供直接从源码构建。实际检出也没有 `Native/deps/Ling`。
+上游定制版 Ling 未公开。本 fork 已基于公开 Ling 补写兼容实现（`Native/vendor/Ling`），通过 CMake 构建 Windows EXE，见 [Windows 构建说明](windows-build.md)。这不代表 macOS 移植已完成。
 
 当前界面依赖 Windows Composition/Ling，绘制依赖 Direct2D，采集与编码依赖 GDI、DXGI、Windows Graphics Capture、Media Foundation 和 WASAPI。不能通过增加 Xcode 工程或 `#ifdef __APPLE__` 把整个程序直接编译成 Mac 应用。
 
@@ -133,4 +133,4 @@ ScreenCaptureKit → 标注与键鼠统一合成 → MP4 / GIF / WebP / APNG
 4. 对齐设置、快捷键、历史、插件、更新与原版完整交互。
 5. Windows 回归、Mac 全矩阵验收、签名/公证/安装包；逐条关闭功能差异后才称完整适配。
 
-当前尚未进入已验证实现阶段。待解决事项：Mac 编译/运行环境；原版定制 Ling 和完整依赖的可获得性（用于 Windows 基线重建与后续回归）；未公开插件在 Mac 上的实现或替代路径。
+当前尚未进入已验证实现阶段。待解决事项：Mac 编译/运行环境；Windows 兼容层的完整功能回归；未公开插件在 Mac 上的实现或替代路径。

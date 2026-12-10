@@ -675,6 +675,11 @@ void WinSetting::loadPage(int index)
 
 LRESULT WinSetting::onHitTest(const POINT pos)
 {
+	// Preserve native non-client hit tests before applying our client-edge logic.
+	// Returning HTCLIENT here for a caption/button prevents Windows from moving
+	// the settings window even when WinBase's default implementation is correct.
+	const auto native = Ling::WinBase::onHitTest(pos);
+	if (native != HTCLIENT) return native;
 	POINT pt = pos;
 	ScreenToClient(hwnd, &pt);
 	// ★ 使用 WS_OVERLAPPEDWINDOW 后，系统原生标题栏自带：

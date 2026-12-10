@@ -1,0 +1,47 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include <string>
+#include "Node.h"
+#include "Color.h"
+
+namespace Ling {
+    class WinBase;
+    class TextBox;
+    class Text;   // 实现在 src/Text.h，Label 只持有指针，头文件无需可见
+
+    // 复合组件：外层是一个标准 flex 容器（支持 flexGrow/setBg/对齐 等所有 Node 特性），
+    // 内层是一个私有的 Text 节点，负责实际的文本绘制。
+    // surface 尺寸只随文字 metric 走，与容器尺寸无关。
+    class Label : public Node
+    {
+public:
+    static constexpr uint64_t kTag = 1ull << 34;
+    virtual uint64_t typeMask() const { return kTag | Node::kTag; }
+
+    public:
+        Label(WinBase* win);
+        ~Label();
+        std::wstring getText();
+        void setText(const std::wstring& text);
+        void setFontSize(float val);
+        void setFontFamily(const std::wstring& val);
+        void setColor(Color color);
+        void setFontWeight(int weight);
+        void setSelectable(bool selectable);
+        void setHandCursor(bool hand);
+        void setTextRangeColor(int start,int end,Color color);
+        winrt::event<winrt::delegate<Label*,int>> onTextClick;
+    private:
+        Text* text{ nullptr };
+        TextBox* selection_{nullptr};
+        float fontSize_{12.f};
+        int fontWeight_{400};
+        std::wstring fontFamily_;
+        Color color_{0x333333FF};
+        bool handCursor_{false}, pressed_{false};
+        POINT downPos_{};
+        winrt::event_token downTok_{},upTok_{},cursorTok_{};
+    };
+}

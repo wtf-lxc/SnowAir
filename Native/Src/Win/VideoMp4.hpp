@@ -1,3 +1,4 @@
+#include "RecordingTiming.h"
 #pragma once
 
 #include "pch.h"
@@ -1015,9 +1016,9 @@ struct DESKTOPCAPTUREPARAMS
 
     unsigned long long StartMS = 0; // 0, none
     unsigned long long EndMS = 0; // 0, none
-    bool MustEnd = false;
+    std::atomic<bool> MustEnd{false};
     // 用户主动取消（✕ / Esc / 退出）：这段录制本来就要丢弃，收尾阶段再失败也不必弹框
-    bool UserAbort = false;
+    std::atomic<bool> UserAbort{false};
     // UI 线程写、采集线程读：必须是原子量，否则暂停/恢复在采集循环里可能读不到最新值。
     std::atomic<bool> Pause{ false };
 
@@ -1964,6 +1965,7 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
         std::vector<char> data;
         UINT64 endQpc = 0;   // 0 = 没有设备时间戳，写 sample 时用当前会话时钟
         unsigned long long dur = 0;
+        bool synthetic = false;
     };
     std::vector<AudioBlock> audioBlocks;
     int64_t mediaOriginPts = -1;   // 第一帧视频的会话 PTS，音频/视频都从这里开始算 0
@@ -2252,20 +2254,16 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
             if (dp.HasAudio && audioBlocks.empty() && ThisDurV > 0
                 && dp.SR > 0 && dp.NCH > 0)
             {
-                size_t needBlocks = (size_t)((ThisDurV * (unsigned long long)dp.SR
-                    + 10000000ull - 1) / 10000000ull);
-                if (needBlocks == 0)
-                    needBlocks = 1;
-                const unsigned long long blockDur =
-                    (unsigned long long)audioBlockFrames * 10000000ull
-                    / (unsigned long long)dp.SR;
-                while (needBlocks-- > 0)
+                uint64_t framesLeft = RecordingTiming::silenceFramesUntil(rtV + ThisDurV, rtA, (uint32_t)dp.SR);
+                while (framesLeft > 0)
                 {
+                    const size_t frames = (size_t)std::min<uint64_t>(framesLeft, audioBlockFrames);
                     AudioBlock silence;
-                    silence.data.assign(audioBlockFrames * (size_t)dp.NCH * 2, 0);
-                    silence.endQpc = 0;
-                    silence.dur = blockDur;
+                    silence.data.assign(frames * (size_t)dp.NCH * 2, 0);
+                    silence.dur = (unsigned long long)frames * 10000000ull / (unsigned long long)dp.SR;
+                    silence.synthetic = true;
                     audioBlocks.push_back(std::move(silence));
+                    framesLeft -= frames;
                 }
             }
 
@@ -2311,7 +2309,8 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 if (mediaOriginPts < 0)
                     mediaOriginPts = audioEndPts;
 
-                int64_t audioRel = audioEndPts - mediaOriginPts - (int64_t)block.dur;
+                int64_t audioRel = block.synthetic ? (int64_t)rtA
+                    : audioEndPts - mediaOriginPts - (int64_t)block.dur;
                 if (audioRel < 0)
                     audioRel = 0;
                 if ((unsigned long long)audioRel > rtA)

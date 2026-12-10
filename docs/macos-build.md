@@ -9,7 +9,7 @@
 | 项目 | 当前状态 |
 | --- | --- |
 | Windows Lite 发行版 | 可下载上游现有 EXE，见 [试用说明](windows-testing.md) |
-| Windows 从源码重建 | 缺少定制 Ling、libwebp、ZXing 等构建依赖 |
+| Windows 从源码重建 | 已补写公开 Ling 兼容层并通过 Windows CMake 编译；见 windows-build.md |
 | macOS 原生工程与平台接口 | 未实现 |
 | macOS 编译、自动构建与打包脚本 | 未实现 |
 | macOS 键鼠显示及全部录制格式 | 需要移植，不能因原版已有就认为 Mac 已支持 |
