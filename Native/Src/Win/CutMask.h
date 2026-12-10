@@ -81,7 +81,7 @@ public:
 	std::function<bool(const RECT&)> canSwitchToMonitor;
 	// withDim=false：只画描边/控点/标签（压暗已提前单独画过，避免被标注绘制状态影响）
 	void paint(ID2D1DeviceContext* ctx, bool withDim = true);
-	// 只画四周压暗，供"先压暗、再画标注"的顺序使用
+	// 只画选区外灰色蒙版（无选区时覆盖整屏），供"先压暗、再画标注"的顺序使用
 	void paintDimLayer(ID2D1DeviceContext* ctx);
 	// 录制期用：只画选框描边/尺寸标签（不画压暗），由"排除捕获"的选框层窗口调用。
 	// borderOutside=true 时描边整条画在选区外侧：桌面复制不认 WDA_EXCLUDEFROMCAPTURE，
@@ -125,7 +125,7 @@ public:
 	float strokeWidth{ 2.f };
 	// 选区定死之后（录屏 / 滚动截图）标签就没用了，而它可能压在选区内部被录进去
 	bool hideLabel{ false };
-	// 查找元素悬停：只画描边；拖框/已框选才压暗+控点
+	// 框选/查找元素/调整选区时显示灰色蒙版；正式录制与演示画布不显示
 	bool showDim{ true };
 	bool showHandles{ true };
 	bool showBorder{ true }; // 长图编辑态可关，只留内容区

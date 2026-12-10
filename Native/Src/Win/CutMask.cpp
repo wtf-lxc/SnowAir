@@ -1294,7 +1294,8 @@ CutMask::CutMask(Ling::WinBase* win) :win{ win }
 	// 遮罩可能先于工具栏创建：先把已保存的主题色刷进运行时色板，避免第一张截图用默认绿
 	ToolbarTheme::refresh();
 	d2d->deviceContext->CreateSolidColorBrush(Ling::Color(ToolbarTheme::infoText).getD2DColor(), brushText.GetAddressOf());
-	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(0x000000, 0.46f), brushBg.GetAddressOf());
+	// 中性灰半透明蒙版：选区外保持可辨认，选区内沿用原始画面。
+	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(0x404040, 0.50f), brushBg.GetAddressOf());
 	d2d->deviceContext->CreateSolidColorBrush(Ling::Color(ToolbarTheme::infoBg).getD2DColor(), brushInfoBg.GetAddressOf());
 	// 选区边框用主题里的「框选」色槽，跟着自定义主题走
 	d2d->deviceContext->CreateSolidColorBrush(Ling::Color(ToolbarTheme::selection).getD2DColor(), brushBorder.GetAddressOf());
@@ -2491,14 +2492,14 @@ void CutMask::paintInfoIcons(ID2D1DeviceContext* ctx)
 
 void CutMask::paintDimLayer(ID2D1DeviceContext* ctx)
 {
-	if (!hasRect()) return;
 	if (showDim) paintDim(ctx);
 }
 
 void CutMask::paint(ID2D1DeviceContext* ctx, bool withDim)
 {
-	if (!hasRect()) return;
+	// 尚未框出有效选区时先蒙住整屏；有选区后 paintDim 会挖出清晰区域。
 	if (withDim && showDim) paintDim(ctx);
+	if (!hasRect()) return;
 	if (showBorder) paintSelShadow(ctx);
 	if (showBorder) paintBorder(ctx);
 	if (showHandles) paintHandles(ctx);

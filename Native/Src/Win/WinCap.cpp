@@ -2205,9 +2205,10 @@ void WinCap::layout()
     if (demoMode && !snapBg) paintDemoBoard(ctx);
     // 压暗先画：标注绘制会切换 transform/clip（尤其文字/滤镜），若压暗后画会被这些状态裁掉。
     // 标注阶段压暗必须常驻，不再受 stage/isPress 的悬停分区影响。
+    // pendingRecord 和 Video 待录状态仍在选区准备阶段，只有实际采集时才移除蒙版。
+    const bool recording = capVideo && capVideo->isRecording();
     const bool predim = annotLive && !demoMode && !chrome_ && !hideSelChromeForCopy_ && stage != CapStage::Long;
     if (predim && cutMask) {
-        const bool recording = pendingRecord || stage == CapStage::Video;
         cutMask->showDim = !recording;
         cutMask->paintDimLayer(ctx);
     }
@@ -2219,14 +2220,11 @@ void WinCap::layout()
     if (!snapshotCapturing_ && !hideSelChromeForCopy_ && annotLive
         && (sizePreviewHold || GetTickCount64() < sizePreviewPulseUntil))
 		paintSizePreview(ctx);
-    // 查找元素悬停：仅描边；已框选/标注中：截图选区控点一直显示
+    // 查找元素、拖框和调整选区统一显示选区外蒙版；控点仍按交互阶段显示。
     // 演示模式不画遮罩的任何部件（不压暗、不描边、不控点、不标签）—— 整屏就是画布
     if (cutMask && !demoMode && !chrome_ && !hideSelChromeForCopy_) {
-        const bool findHover = (stage == CapStage::Select && !isPress);
-        // 录屏相关阶段不压暗：框选录制区域时要能看清整屏（不然选到屏幕上的什么都看不准），
-        // 录起来之后选区外也保持原样。pendingRecord = 托盘「屏幕录制」进来、还没框完这一段。
-        const bool recording = pendingRecord || stage == CapStage::Video;
-        cutMask->showDim = !findHover && !recording;
+        // 截图和录屏待录使用同一份蒙版；开始录制后选框交由 chrome_ 绘制，不带蒙版。
+        cutMask->showDim = !recording;
         // 拖选区时不画控点，少一圈 FillRectangle（对齐跟手）
         const bool editingSel = isPress && (stage == CapStage::Adjust || maskDragging
             || videoCanAdjust() || (stage == CapStage::Select));

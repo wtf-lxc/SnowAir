@@ -154,6 +154,8 @@ SnowAir-Lite.exe --enter=tray        # 仅托盘，等同于默认行为
 
 本 fork 的新增方向是独立 macOS 原生端，按当前 Lite 源码完整对齐功能，保留 Windows 实现。已有键鼠显示沿用原版行为，不额外依赖外置显示工具。当前阶段为源码分析与文档准备，尚无 macOS 工程、构建脚本或安装包；后续实现和实机验收以 [完整功能清单](docs/macos-port.md) 为准。
 
+Windows 源码已增加框选反馈：截图与录屏在查找区域、拖动框选和开录前调整选区时，选区外显示半透明灰色蒙版，选区内保持清晰；开始录制后移除蒙版。此变更尚未编译和实机验证，不包含在上述上游 v0.1.32 EXE 中。
+
 ## ❤️ 轻雪社区
 
 SnowAir 由 [Liuyiran](https://github.com/CM-idea) 维护，欢迎通过 [Issue](https://github.com/CM-idea/SnowAir/issues) 反馈问题或提出建议。
