@@ -14,6 +14,8 @@
 #include "Shape/ShapeEllipse.h"
 #include "Shape/ShapeArrow.h"
 #include "Win/CutMask.h"
+#include "Win/CaptureEsc.h"
+#include "RecordingNotice.h"
 #include <fstream>
 #include <wincodec.h>
 
@@ -27,6 +29,13 @@ int phase = 0, attempts = 0, failures = 0;
 ULONGLONG started = 0;
 HWND pattern = nullptr;
 bool alternate = false;
+DWORD clipboardBefore = 0;
+HWND recordingHwnd = nullptr;
+bool queueAfterFinish = false;
+bool failureWorkflow() {
+    const auto mode = Ling::App::get()->args[L"--verify-workflow"];
+    return mode == L"record-failure" || mode == L"record-cancel-failure";
+}
 void log(const std::string& line) {
     if(line.starts_with("FAIL ")) ++failures;
     report << line << std::endl;
@@ -137,6 +146,26 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
     try {
         if(++attempts>100) { log("FAIL workflow timeout"); finish(); return; }
         auto* app=Ling::App::get();
+        if (phase == 3) {
+            log(queueAfterFinish ? "PASS dispatcher continues after failure" : "FAIL dispatcher blocked");
+            log(!WinCap::get() && !IsWindow(recordingHwnd) ? "PASS recording session destroyed" : "FAIL session retained");
+            log(GetCapture() == nullptr ? "PASS mouse capture released" : "FAIL mouse capture retained");
+            log(!CaptureEsc::isOwner(recordingHwnd) ? "PASS recording Escape released" : "FAIL Escape retained");
+            bool modal = false;
+            EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM p) -> BOOL {
+                wchar_t name[80]{}; GetClassNameW(w, name, 80);
+                if (IsWindowVisible(w) && wcscmp(name, L"#32770") == 0) *reinterpret_cast<bool*>(p) = true;
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&modal));
+            log(!modal ? "PASS no modal error window" : "FAIL modal error window");
+            log(GetClipboardSequenceNumber() == clipboardBefore ? "PASS failed recording preserves clipboard" : "FAIL clipboard changed");
+            std::ifstream input(RecordingNotice::logPath(), std::ios::binary);
+            std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            const bool cancelled = app->args[L"--verify-workflow"] == L"record-cancel-failure";
+            log(cancelled ? (contents.empty() ? "PASS cancel has no error notification" : "FAIL cancel reported error")
+                : (contents.find(winrt::to_string(L"创建动图临时文件")) != std::string::npos ? "PASS actual file-open failure logged" : "FAIL error log missing"));
+            finish(); return;
+        }
         if(phase==0) {
             bool found=false;
             for(auto* w:app->windows) if(w->typeMask() & WinSetting::kTag) {
@@ -149,6 +178,11 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
             }
             if(!found) return;
             WinSetting::dispose();
+            if (failureWorkflow()) {
+                // Keep pumping after WinCap closes so queued cleanup/notification is tested.
+                app->args[L"--auto-quit"] = L"false";
+                clipboardBefore = GetClipboardSequenceNumber();
+            }
             if(app->args[L"--verify-workflow"]==L"clipboard") {
                 log(Util::addRecordedFileToClipboard(app->args[L"--input"]) ? "PASS copy returned true" : "FAIL copy returned false");
                 inspectClipboard(); finish(); return;
@@ -203,6 +237,7 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
             cap->startVideo();
             const bool selected=cap->runCommand(L"cmd_toggle_gif");
             const bool recording=cap->runCommand(L"cmd_record_toggle");
+            recordingHwnd = cap->hwnd;
             log(selected && recording ? "PASS recording commands handled" : "FAIL recording commands");
             started=GetTickCount64(); phase=2; return;
         }
@@ -211,6 +246,15 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
         auto* cap=WinCap::get();
         if(!cap) { log("FAIL recording session lost"); finish(); return; }
         log("invoke production finish-to-clipboard");
+        if (failureWorkflow()) {
+            // Deliberately retain input ownership to verify the completion path releases it.
+            SetCapture(cap->hwnd);
+            if (app->args[L"--verify-workflow"] == L"record-cancel-failure") cap->close();
+            else log(cap->runCommand(L"cmd_done") ? "PASS finish handled" : "FAIL finish ignored");
+            app->dq.TryEnqueue([] { queueAfterFinish = true; });
+            phase = 3;
+            return;
+        }
         log(cap->runCommand(L"cmd_done") ? "PASS finish handled" : "FAIL finish ignored");
         inspectClipboard(); finish();
     } catch(const winrt::hresult_error& e) { log("FAIL HRESULT "+std::to_string(e.code().value)); finish(); }

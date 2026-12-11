@@ -14,7 +14,7 @@ cmake --build Native/build --parallel 4
 ctest --test-dir Native/build --output-on-failure
 ```
 
-输出：`Native/build/SnowAir-Compat-0.1.32.6.exe`。程序静态链接 CRT，按需插件不内置。原 `.slnx/.vcxproj` 仍引用上游的私有依赖布局，不是本兼容构建入口。
+输出：`Native/build/SnowAir-Compat-0.1.32.10.exe`。程序静态链接 CRT，按需插件不内置。原 `.slnx/.vcxproj` 仍引用上游的私有依赖布局，不是本兼容构建入口。
 
 ## 依赖来源
 
@@ -31,6 +31,7 @@ ctest --test-dir Native/build --output-on-failure
 - `DesktopFileAccess`：当前桌面账户目录、原文件完整复制、可读取的剪贴板副本、不覆盖已有目标及临时身份恢复。
 - `WindowNativeHitTest`：标题栏、缩放边框和内容区命中，以及自绘窗口覆盖逻辑。
 - `AnimationNativeQuality`：原始/奇数尺寸、逐像素颜色转换、实际 GIF 编码后通过 WIC 解码核对像素，以及旧分辨率档位兼容。
+- `GifEncoderFailures`：实际编码器的逐帧/最终写入失败、初始化失败、零帧失败、首个错误保留，以及两帧动画解码和像素核对。
 - `RecordingTiming`：静音补帧及 10 分钟时间累计误差，包含 60 FPS；GIF/WebP 时间戳取整。
 - `MediaWriterSilentMp4`：H.264/AAC 写入、完成封装、逐帧解码。
 - `MediaWriterLifecycle`：取消不进入 Finalize、完成排空队列、写入及收尾错误返回。
@@ -41,7 +42,7 @@ ctest --test-dir Native/build --output-on-failure
 
 ```powershell
 $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
-& .\Native\build\SnowAir-Compat-0.1.32.6.exe
+& .\Native\build\SnowAir-Compat-0.1.32.10.exe
 ```
 
 此环境变量将配置、本机历史和缓存隔离到指定目录。它不会隔离全局热键或单实例标识；测试前应正常退出其他 SnowAir 实例。
@@ -52,7 +53,7 @@ $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
 
 ```powershell
 $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
-& .\Native\build\SnowAir-Compat-0.1.32.6.exe --auto-quit=true --enter=settings --verify-workflow=record
+& .\Native\build\SnowAir-Compat-0.1.32.10.exe --auto-quit=true --enter=settings --verify-workflow=record
 ```
 
 该测试短暂显示设置窗口和纯色测试画面，调用真实录制及完成复制代码，**会覆盖系统剪贴板并写入录制文件**，结果写到测试目录 `workflow.log`。只检查程序链路，不代表聊天软件粘贴验收通过。最近一次运行的多帧断言失败，详见 [测试状态](windows-testing.md)。可用 `-DBUILD_TESTING=OFF` 构建不含诊断入口的程序。
@@ -60,3 +61,5 @@ $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
 矩形标注回归使用同一入口，将参数改成 `--verify-workflow=annotation`。它覆盖矩形按钮回调、拖动事件、像素导出、撤销/重做以及矩形/椭圆/箭头的非零内存初始化。结果写入 `workflow.log` 和 `rectangle-result.png`；失败时进程返回非零状态。此模式不主动写剪贴板。
 
 矩形交互回归使用 `--verify-workflow=rect-interaction`，检查空心框内连续画框、框线移动、8 个缩放控点、固定对角缩放及高级编辑保留。该模式短暂显示测试界面并导出 PNG，不主动改写剪贴板。
+
+录制失败恢复回归使用 `--verify-workflow=record-failure`；取消失败录制使用 `--verify-workflow=record-cancel-failure`。均需要独立 `SNOWAIR_DATA_DIR`、`--auto-quit=true --enter=settings`，配置 GIF 格式，并把子进程的 `TEMP` 和 `TMP` 设置为不存在的测试子目录。测试调用真实录制/完成或取消路径，检查无模态窗口、输入释放、延迟清理、日志和剪贴板保持不变。建议由外部测试启动器设置超时，仅终止它自己启动的测试进程。

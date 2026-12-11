@@ -125,6 +125,21 @@ namespace Ling {
         }
     }
 
+    bool App::notifyTray(const std::wstring& title, const std::wstring& text)
+    {
+        if (!tray || !trayVisible_) return false;
+        // Shell-owned notification: no modal loop, focus change, or application window.
+        NOTIFYICONDATAW notice{};
+        notice.cbSize = sizeof(notice);
+        notice.hWnd = tray->hWnd;
+        notice.uID = tray->uID;
+        notice.uFlags = NIF_INFO;
+        notice.dwInfoFlags = NIIF_WARNING | NIIF_NOSOUND;
+        wcsncpy_s(notice.szInfoTitle, title.c_str(), _TRUNCATE);
+        wcsncpy_s(notice.szInfo, text.c_str(), _TRUNCATE);
+        return Shell_NotifyIconW(NIM_MODIFY, &notice) != FALSE;
+    }
+
     void App::initArgs()
     {
         LPWSTR* argv;

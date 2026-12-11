@@ -5537,6 +5537,10 @@ void WinCap::startGif()
 
 std::wstring WinCap::stopRecord(bool userAbort)
 {
+    // Release session input ownership before any synchronous encoder cleanup.
+    CaptureEsc::release(hwnd);
+    syncGlobalCommandKeys(0);
+    if (GetCapture()) ReleaseCapture();
 	// 工具栏已先 hide；属性栏是独立顶层窗，须在 join 编码线程前立刻收掉，否则会空挂一阵
 	if (toolSub) toolSub->hideTools();
 	clearForcedToolId();

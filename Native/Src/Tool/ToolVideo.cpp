@@ -13,6 +13,7 @@
 #include "ToolbarTheme.h"
 #include "ToolbarStore.h"
 #include "../Setting.h"
+#include "../RecordingNotice.h"
 
 namespace {
 	// 录屏栏运行时 id ↔ 设置页（ToolbarStore kind=1）id：设置页里穿透/录制/音频/麦克风/
@@ -704,7 +705,7 @@ void ToolVideo::saveFile()
     else {
         auto retained = Util::commitRecordedFile(srcPath);
         addRecordHistory(retained.empty() ? srcPath : retained, totalSeconds);
-        if (!tarPath.empty()) MessageBoxW(nullptr, L"保存失败，录制文件已保留在历史记录中。", L"SnowAir", MB_OK | MB_ICONWARNING);
+        if (!tarPath.empty()) RecordingNotice::report(L"保存失败，录制文件已保留在历史记录中。\n文件：" + (retained.empty() ? srcPath : retained));
     }
 	win->close();
 }
@@ -753,7 +754,7 @@ void ToolVideo::finishRecord(bool toClipboard)
             const auto& savedPath = tarPath.empty() ? srcPath : tarPath;
             if (!Util::addRecordedFileToClipboard(savedPath)) {
                 auto message = L"录制已保存，但复制到剪贴板失败。文件：\n" + savedPath;
-                MessageBoxW(nullptr, message.c_str(), L"SnowAir", MB_OK | MB_ICONWARNING);
+                RecordingNotice::report(message);
             }
 			// 登记进历史，否则历史页只能按目录扫描把它当「其他」里的用户文件
 			addRecordHistory(savedPath, totalSeconds);

@@ -26,7 +26,7 @@ typedef struct {
 typedef struct treeNode {
   struct treeNode* child0; // pointer to child-node (elements smaller or equal than mean)
   struct treeNode* child1; // pointer to child-node (elements larger than mean)
-  float mean[3];           // average of the colors
+  double mean[3];           // average of the colors
   uint32_t idxMin, idxMax; // minimum and maximum index referring to global palette
   uint8_t cutDim;          // dimension along which the cut (node split) is done
   uint8_t colIdx;          // color index (only meaningful for leave node)
@@ -43,9 +43,9 @@ typedef struct colHashTable {
   uint32_t  tableSize; // initial size of the hash table
 } colHashTable;
 
-static uint64_t argmax64(float* arry, uint64_t n){
+static uint64_t argmax64(double* arry, uint64_t n){
   uint64_t imax = 0;
-  float vmax = 0;
+  double vmax = 0;
 
   for(uint64_t i = 0; i < n; ++i) {
     if(arry[i] > vmax){
@@ -219,52 +219,30 @@ static uint32_t* hash_to_dense(colHashTable* colhash, cgif_chan_fmt fmtChan) {
 }
 
 /* get mean of color-cloud along all 3 dimensions (at least one color must be present, otherwise div 0 issue)*/
-static void get_mean(const uint8_t* pPalette, const uint32_t* frequ, uint32_t idxMin, uint32_t idxMax, float* mean){
-  // pPalette: RGB color palette
-  // frequ: frequency of the colors (indexing as pPalette, no hashing)
-  // idxMin, idxMax: palette range for which the mean is computed
-  // mean: mean value along all three dimensions
-  float m[3]   = {0,0,0};
-  float sum[3] = {0,0,0};
-  uint32_t i;
-  uint8_t dim;
-
-  for(i = idxMin; i <= idxMax; ++i) {
-    for(dim = 0; dim < 3; ++dim) {
-      sum[dim] += frequ[i];
-      m[dim]   += frequ[i] * pPalette[3 * i + dim];
+static void get_variance(const uint8_t* palette, const uint32_t* frequency,
+                         uint32_t first, uint32_t last, double* variance, double* mean) {
+  uint64_t total = 0;
+  uint64_t weighted[3] = {0};
+  for (uint32_t i = first; i <= last; ++i) {
+    total += frequency[i];
+    for (int dim = 0; dim < 3; ++dim)
+      weighted[dim] += (uint64_t)frequency[i] * palette[3 * i + dim];
+  }
+  for (int dim = 0; dim < 3; ++dim) {
+    mean[dim] = (double)weighted[dim] / total;
+    variance[dim] = 0;
+  }
+  for (uint32_t i = first; i <= last; ++i) {
+    for (int dim = 0; dim < 3; ++dim) {
+      const double delta = palette[3 * i + dim] - mean[dim];
+      variance[dim] += frequency[i] * delta * delta;
     }
   }
-  for(dim = 0; dim < 3; ++dim) {
-    mean[dim] = m[dim] / sum[dim];
-  }
-}
-
-/* get variance of color-cloud along all 3 dimensions*/
-static void get_variance(const uint8_t* pPalette, const uint32_t* frequ, uint32_t idxMin, uint32_t idxMax, float* var, float* mean){
-  // pPalette: RGB color palette
-  // frequ: frequency of the colors (indexing as pPalette, no hashing)
-  // idxMin, idxMax: palette range for which the variance is computed
-  // var/mean: variance/mean value along all three dimensions (array with 3 entries)
-  uint32_t i;
-  uint8_t dim;
-  float v[3] = {0,0,0};
-  float sum[3] = {0,0,0};
-
-  get_mean(pPalette, frequ, idxMin, idxMax, mean);
-  for(i = idxMin; i <= idxMax; ++i) {
-    for(dim = 0; dim < 3; ++dim) {
-      sum[dim] += frequ[i];
-      v[dim]   += frequ[i] * (pPalette[3 * i + dim] - mean[dim]) * (pPalette[3 * i + dim] - mean[dim]);
-    }
-  }
-  for(dim = 0; dim < 3; ++dim) {
-    var[dim] = v[dim] / sum[dim];
-  }
+  // All dimensions share the same total; the unnormalized sums select the same axis.
 }
 
 static treeNode* new_tree_node(uint8_t* pPalette, uint32_t* frequ, uint16_t* numLeaveNodes, uint32_t idxMin, uint32_t idxMax, uint8_t colIdx) {
-  float var[3];
+  double var[3];
 
   treeNode* node = malloc(sizeof(treeNode));
   if(node == NULL) {
@@ -292,20 +270,25 @@ static int crawl_decision_tree(treeNode* root, uint16_t* numLeaveNodes, uint8_t*
   while(*numLeaveNodes <= (colMax - 1)){
     parent = nodeList[nodeIdx++]; // go to next node in the list
     if (parent->idxMax - parent->idxMin >= 1) { // condition for node split
-    i = parent->idxMin; // start of block minimum
-    k = parent->idxMax; // start at block maximum
-    while(i < k) { // split parent node in two blocks (like one step in qsort)
-      for(; pPalette[3 * i + parent->cutDim] <= parent->mean[parent->cutDim]; ++i); // && i<parent->idxMax not needed (other condition is false when i==parent>idxMax since there must be at most 1 element above mean)
-      for(; pPalette[3 * k + parent->cutDim] > parent->mean[parent->cutDim];  --k); // && k>parent->idxMin not needed (other condition is false when k==parent>idxMin since there must be at most 1 element below mean)
-      if(k > i) {
-        memcpy(saveBlk, &(pPalette[3 * i]), 3);
-        memcpy(&(pPalette[3 * i]), &(pPalette[3 * k]), 3); // swap RGB-blocks in pPalette
-        memcpy(&(pPalette[3 * k]), saveBlk, 3);            // swap RGB-blocks in pPalette
-        saveNum  = frequ[k];
-        frequ[k] = frequ[i]; // swap also the frequency
-        frequ[i] = saveNum;  // sawp also the frequency
+    // Partition only within this node. Distinct colors on the chosen axis
+    // must yield two nonempty children before their inclusive ranges are used.
+    i = parent->idxMin;
+    k = parent->idxMax + 1;
+    while (i < k) {
+      if (pPalette[3 * i + parent->cutDim] <= parent->mean[parent->cutDim]) {
+        ++i;
+      } else {
+        --k;
+        if (i == k) break;
+        memcpy(saveBlk, &pPalette[3 * i], 3);
+        memcpy(&pPalette[3 * i], &pPalette[3 * k], 3);
+        memcpy(&pPalette[3 * k], saveBlk, 3);
+        saveNum = frequ[k];
+        frequ[k] = frequ[i];
+        frequ[i] = saveNum;
       }
     }
+    if (i <= parent->idxMin || i > parent->idxMax) return -1;
     parent->isLeave = 0; // parent is no leave node anymore when children added
     (*numLeaveNodes)--;  // decrease counter since parent is removed as a leave node
     parent->child0 = new_tree_node(pPalette, frequ, numLeaveNodes, parent->idxMin, i - 1, parent->colIdx); // i-1 is last index of 1st block, one child takes color index from parent
@@ -326,9 +309,9 @@ static void get_palette_from_decision_tree(const treeNode* root, uint8_t* pPalet
     get_palette_from_decision_tree(root->child0, pPalette256);
     get_palette_from_decision_tree(root->child1, pPalette256);
   } else {
-    pPalette256[3 * root->colIdx]     = (uint8_t)roundf(root->mean[0]);
-    pPalette256[3 * root->colIdx + 1] = (uint8_t)roundf(root->mean[1]);
-    pPalette256[3 * root->colIdx + 2] = (uint8_t)roundf(root->mean[2]);
+    pPalette256[3 * root->colIdx]     = (uint8_t)round(root->mean[0]);
+    pPalette256[3 * root->colIdx + 1] = (uint8_t)round(root->mean[1]);
+    pPalette256[3 * root->colIdx + 2] = (uint8_t)round(root->mean[2]);
   }
 }
 

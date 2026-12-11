@@ -30,6 +30,7 @@ namespace Ling {
 			void disposeTray();
             void setTrayVisible(bool visible);
             void setTrayIcon(HICON icon);
+            bool notifyTray(const std::wstring& title, const std::wstring& text);
 			void initArgs();
 			UINT popupMenu(HMENU menu);
 		public:

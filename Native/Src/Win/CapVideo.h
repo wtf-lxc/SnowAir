@@ -81,5 +81,7 @@ private:
 	// 屏幕上圆形镜头预览的取景源：开录时交给采集线程写入，停止后置为不活跃。
 	std::shared_ptr<LensScene::Tap> lensTap_;
 	std::jthread captureThread;
+    // Capture thread writes; UI reads only after join. No error UI during capture.
+    std::wstring recordError_;
 	bool paused{ false };
 };

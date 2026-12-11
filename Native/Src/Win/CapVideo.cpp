@@ -10,6 +10,7 @@
 #include "../Setting.h"
 #include "../Lang.h"
 #include "../Util.h"
+#include "../RecordingNotice.h"
 // VideoMp4.hpp / VideoGif.hpp 里用的是裸 ComPtr，本项目的 pch 没有这条 using，
 // 在包含它们之前补上，头文件本身保持原样。
 using namespace Microsoft::WRL;
@@ -44,20 +45,6 @@ namespace {
         if (GetTempPathW(MAX_PATH, tmp) > 0) dir = tmp;
         else dir = st->getDataPath();
         return (dir / (name + L"." + ext)).wstring();
-    }
-
-    // MP4 录制失败以前是静默 return，用户那边就是"录完什么都没有"，连缓存文件都不生成。
-    // 失败原因基本都在对方机器上（混合显卡笔记本把进程放在独显上跑，桌面复制就不成立），
-    // 实测让用户在系统图形设置里给本程序选"节能"（把进程放回核显）能解决，
-    // 所以不去区分错误码了，统一给这一句最有用的话。
-    // 录制界面的窗口是 WS_EX_TOPMOST 的，弹框得跟上，不然会被压在后面看不见
-    void showRecordError(const std::wstring& text, const std::wstring& title)
-    {
-        // Never keep the capture thread alive waiting for a dialog while the UI joins it.
-        auto* app = Ling::App::get();
-        if (app) app->dq.TryEnqueue([text, title]() {
-            MessageBoxW(nullptr, text.data(), title.data(), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
-        });
     }
 
     // 可能管着录制区域那块屏的 (适配器, 输出) 组合
@@ -171,7 +158,10 @@ void CapVideo::setPaused(bool on)
 {
 	paused = on;
 	if (mp4Param) mp4Param->Pause = on;
-	if (gifParam) gifParam->isPaused = on;
+	if (gifParam) {
+		gifParam->clock.pause(on);
+		gifParam->isPaused = on;
+	}
 	// 暂停时不采帧，预览镜头不能继续拿着暂停前那一刻的旧画面：
 	// 先摘掉取景源，镜头回落到抓屏兜底；恢复后下一帧采集再自动接回来。
 	if (lensTap_) lensTap_->setLive(!on);
@@ -400,6 +390,7 @@ bool CapVideo::canSwitchToMonitor(const RECT& mon) const
 
 void CapVideo::startMp4(bool useSpeaker, bool useMic)
 {
+    recordError_.clear();
     auto& cutMask = win->cutMask;
     auto* st = Setting::get();
     mp4Param = std::make_unique<VideoMp4::DESKTOPCAPTUREPARAMS>();
@@ -487,7 +478,6 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
     const bool hevcOnly = st->getVideoEncoder() == 2;
     const GUID codec = hevcOnly ? MFVideoFormat_HEVC : MFVideoFormat_H264;
     // 文案在这里先取出来按值带进线程：langObj 是 WinRT 对象，不往采集线程里带
-    auto errTitle = Lang::get(L"about.sysTip");
     auto hevcText = Lang::get(L"video.hevcUnavailable");
     auto capText = Lang::get(L"video.recordFailedCapture");
     auto fileText = Lang::get(L"video.recordFailedFile");
@@ -495,7 +485,7 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
     auto otherText = Lang::get(L"video.recordFailedOther");
     // 用户明确只选 H.265：失败时值得单独说明（本机缺少该编码器），避免其面对
     // 笼统的「录屏失败」去猜。自动 / H.264 档不提示，属于设计行为。
-    captureThread = std::jthread([this, errTitle, hevcText, hevcOnly, codec,
+    captureThread = std::jthread([this, hevcText, hevcOnly, codec,
         capText, fileText, encText, otherText](std::stop_token st2) {
         // COM 与 Media Foundation 的初始化/清理顺序必须相反：
         // 初始化先 CoInitializeEx 后 MFStartup，退出先 MFShutdown 后 CoUninitialize。
@@ -504,13 +494,15 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
         // writer 线程直接使用同一个 MTA 接口，不需要跨 apartment marshal。
         const HRESULT coHr = CoInitializeEx(0, COINIT_MULTITHREADED);
         if (FAILED(coHr)) {
-            showRecordError(otherText, errTitle);
+            mp4Param->Failed = true;
+            recordError_ = otherText;
             return;
         }
         HRESULT hr = MFStartup(MF_VERSION);
         if (FAILED(hr)) {
             if (coHr == S_OK) CoUninitialize();
-            showRecordError(otherText, errTitle);
+            mp4Param->Failed = true;
+            recordError_ = otherText;
             return;
         }
         // 逐个候选试到桌面复制能成立为止。Prepare 挂得很早（缓存文件都还没建），
@@ -576,7 +568,7 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
             else if (code == -5 || code == -10) text = encText;
             else text = otherText;
             text += L"\n\n(错误码 " + std::to_wstring(code) + L")";
-            showRecordError(text, errTitle);
+            recordError_ = text;
         }
         MFShutdown();
         if (coHr == S_OK) CoUninitialize();
@@ -587,6 +579,7 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
 
 void CapVideo::startGif()
 {
+    recordError_.clear();
     auto& cutMask = win->cutMask;
     gifParam = std::make_unique<VideoGif::GifParam>();
     // 同 MP4：由 UI 侧统一判定（设置里的「局部放大」或录制中快捷键临时叠加）
@@ -667,6 +660,7 @@ bool CapVideo::onSaveKey(bool toClipboard)
 std::wstring CapVideo::stop(bool hideHost, bool userAbort)
 {
     if (!mp4Param && !gifParam) return L"";
+    if (gifParam) gifParam->clock.pause(true);
     // 先摘掉预览取景源（会等镜头线程正在取景的那一次返回），再停采集线程：
     // 之后镜头回落到自己的抓屏兜底，不会去读一个正在销毁的采集帧。
     MagLens::get().setSceneProvider(nullptr);
@@ -697,11 +691,25 @@ std::wstring CapVideo::stop(bool hideHost, bool userAbort)
     if (gifParam) {
         bool bad = gifParam->failed.load();
         WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!bad && (!GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &fad)
-            || (fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0))) {
+        if (!bad && !GetFileAttributesExW(filePath.c_str(), GetFileExInfoStandard, &fad)) {
+            gifParam->fail(L"读取动图输出文件", GetLastError());
+            bad = true;
+        }
+        if (!bad && fad.nFileSizeHigh == 0 && fad.nFileSizeLow == 0) {
+            gifParam->fail(L"动图输出文件为空");
             bad = true;
         }
         if (bad) {
+            if (!userAbort) {
+                const std::wstring message = L"动图录制失败，未复制到剪贴板。\n\n失败环节："
+                    + std::wstring(gifParam->errorStage)
+                    + L"\n错误码：" + std::to_wstring(gifParam->errorCode)
+                    + L"\n录制尺寸：" + std::to_wstring(gifParam->outW) + L" × " + std::to_wstring(gifParam->outH)
+                    + L"\n目标帧率：" + std::to_wstring(gifParam->fps)
+                    + L"\n临时文件：" + filePath
+                    + L"\n\n版本：0.1.32.10";
+                recordError_ = message;
+            }
             DeleteFile(filePath.c_str());
             filePath.clear();
         }
@@ -709,5 +717,7 @@ std::wstring CapVideo::stop(bool hideHost, bool userAbort)
     // 清空参数表示已停止；stopIfRecording / dispose 再次调用时不会重复 join。
     mp4Param.reset();
     gifParam.reset();
+    if (!userAbort && !recordError_.empty()) RecordingNotice::report(recordError_, L"SnowAir 录制失败");
+    recordError_.clear();
     return filePath;
 }

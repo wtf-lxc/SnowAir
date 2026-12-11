@@ -19,6 +19,7 @@
 #include "MouseFxDraw.h"
 #include "RecordingTiming.h"
 #include "AnimationFrame.h"
+#include "GifTimeline.h"
 
 namespace VideoGif {
 
@@ -58,8 +59,16 @@ namespace VideoGif {
     {
         std::atomic<bool> isFinish{ false };
         std::atomic<bool> isPaused{ false };
+        GifClock clock;
         // 编码/抓帧失败（含驱动访问违例被兜住）：产物不完整，停止后直接丢弃。
         std::atomic<bool> failed{ false };
+        // Written by the capture thread; read only after join(). Preserve the first failure.
+        const wchar_t* errorStage{ L"生成动图" };
+        long long errorCode{ 0 };
+        void fail(const wchar_t* stage, long long code = 0) {
+            if (!failed.load()) { errorStage = stage; errorCode = code; }
+            failed = true;
+        }
         std::wstring path;
         int w;
         int h;
@@ -103,12 +112,15 @@ namespace VideoGif {
     // 抓一帧（区域 param->x/y/w/h）并缩放到 rgb_buffer（ow×oh）
     // dibBits 是 BitBlt 目标 DIB 区段里的像素（32 位、top-down），直接拷出来用；
     // 不再对"已选进 DC 的位图"调用 GetDIBits——那是未定义行为，部分显卡/驱动组合下会崩。
-    inline void grabFrame(HDC hScreenDC, HDC hMemDC, const unsigned char* dibBits, GifParam* param,
+    inline bool grabFrame(HDC hScreenDC, HDC hMemDC, const unsigned char* dibBits, GifParam* param,
         std::vector<unsigned char>& bgra_buffer, std::vector<unsigned char>& rgb_buffer, int ow, int oh)
     {
         // 录制中拖动选区：抓取区域整体平移（同上，尺寸不变）
-        BitBlt(hMemDC, 0, 0, param->w, param->h, hScreenDC,
-            param->x + param->followX.load(), param->y + param->followY.load(), SRCCOPY);
+        if (!BitBlt(hMemDC, 0, 0, param->w, param->h, hScreenDC,
+            param->x + param->followX.load(), param->y + param->followY.load(), SRCCOPY)) {
+            param->fail(L"抓取屏幕画面", GetLastError());
+            return false;
+        }
         // 光标放大：采集线程自己按帧轮询按键，不依赖 UI 的钩子/定时器
         if (param->cursorZoomOn.load(std::memory_order_relaxed)) {
             const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
@@ -201,6 +213,7 @@ namespace VideoGif {
         MagnifierDraw::drawClickOverlay(bgra_buffer, param->w, param->h,
             originX, originY, clickOverlay, false);
         bgraToRgbScaled(bgra_buffer.data(), param->w, param->h, rgb_buffer.data(), ow, oh);
+        return true;
     }
 
     // ============================ APNG ============================
@@ -408,7 +421,7 @@ namespace VideoGif {
         IWICImagingFactory* factory = nullptr;
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
             __uuidof(IWICImagingFactory), (void**)&factory);
-        if (!factory) { CoUninitialize(); param->failed = true; return; }
+        if (!factory) { CoUninitialize(); param->fail(L"初始化 APNG 编码器"); return; }
 
         std::vector<unsigned char> bgra_buffer((size_t)param->w * 4 * param->h);
         std::vector<unsigned char> rgb_buffer((size_t)ow * oh * 3);
@@ -420,7 +433,7 @@ namespace VideoGif {
             factory->Release();
             MouseFxDraw::dispose();
             CoUninitialize();
-            param->failed = true;
+            param->fail(L"创建屏幕采集缓冲区", GetLastError());
             return;
         }
         // APNG 的帧时长按 1/fps 精确记录，采集节拍也用同一间隔。
@@ -429,14 +442,14 @@ namespace VideoGif {
         while (!param->isFinish) {
             if (param->isPaused) { Sleep(50); tick.reset(); continue; }
             tick.waitNext(std::chrono::duration<double, std::milli>(frameMs));
-            grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh);
+            if (!grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh)) break;
             std::vector<unsigned char> idat;
-            if (!encodePngFrame(rgb_buffer.data(), ow, oh, ihdr, idat, factory)) break;
+            if (!encodePngFrame(rgb_buffer.data(), ow, oh, ihdr, idat, factory)) { param->fail(L"编码 APNG 帧"); break; }
             frames.push_back(std::move(idat));
         }
         // 抓完再统一封装：只有全部帧都拿到才写文件
         if (frames.empty() || !assembleApng(param->path, ow, oh, (int)param->fps, ihdr, frames))
-            param->failed = true;
+            param->fail(L"封装或写入 APNG 文件");
 
         frame.release();
         factory->Release();
@@ -561,7 +574,7 @@ namespace VideoGif {
         const int oh = param->outH > 0 ? param->outH : param->h;
 
         GdiFrameTarget frame;
-        if (!frame.create(param->w, param->h)) { param->failed = true; return; }
+        if (!frame.create(param->w, param->h)) { param->fail(L"创建屏幕采集缓冲区", GetLastError()); return; }
         std::vector<unsigned char> bgra_buffer((size_t)param->w * 4 * param->h);
         std::vector<unsigned char> rgb_buffer((size_t)ow * oh * 3);
         std::vector<std::vector<unsigned char>> frames;
@@ -570,13 +583,13 @@ namespace VideoGif {
         while (!param->isFinish) {
             if (param->isPaused) { Sleep(50); tick.reset(); continue; }
             tick.waitNext(std::chrono::duration<double, std::milli>(delayMs));
-            grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh);
+            if (!grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh)) break;
             std::vector<unsigned char> chunks;
-            if (!encodeWebpFrame(rgb_buffer.data(), ow, oh, chunks)) break;
+            if (!encodeWebpFrame(rgb_buffer.data(), ow, oh, chunks)) { param->fail(L"编码 WebP 帧"); break; }
             frames.push_back(std::move(chunks));
         }
         if (frames.empty() || !assembleWebpAnim(param->path, ow, oh, (int)param->fps, frames))
-            param->failed = true;
+            param->fail(L"封装或写入 WebP 文件");
     }
     // =====================================================================
 
@@ -585,9 +598,11 @@ namespace VideoGif {
         const int ow = param->outW > 0 ? param->outW : param->w;
         const int oh = param->outH > 0 ? param->outH : param->h;
         // GIF 的宽高字段是 16 位；超出直接判失败，免得写进错乱的尺寸。
-        if (ow < 2 || oh < 2 || ow > 65535 || oh > 65535) { param->failed = true; return; }
+        if (ow < 2 || oh < 2 || ow > 65535 || oh > 65535) { param->fail(L"检查 GIF 画面尺寸"); return; }
         FILE* file{ nullptr };
-        if (_wfopen_s(&file, param->path.data(), L"wb") != 0 || !file) { param->failed = true; return; }
+        const auto openError = _wfopen_s(&file, param->path.data(), L"wb");
+        if (openError != 0 || !file) { param->fail(L"创建动图临时文件", openError); return; }
+        std::unique_ptr<FILE, decltype(&fclose)> fileOwner(file, &fclose);
         CGIFrgb_Config config = { 0 };
         config.pWriteFn = [](void* ctx, const uint8_t* data, const size_t size) -> int {
             return fwrite(data, 1, size, static_cast<FILE*>(ctx)) == size ? 0 : -1;
@@ -597,27 +612,19 @@ namespace VideoGif {
         config.height = oh;
         config.attrFlags = 0;
         config.genFlags = CGIF_FRAME_GEN_USE_DIFF_WINDOW | CGIF_FRAME_GEN_USE_TRANSPARENCY;
-        CGIFrgb* pGIF = cgif_rgb_newgif(&config);
-        if (!pGIF) {
-            fclose(file);
-            param->failed = true;
+        GifEncoder encoder;
+        if (!encoder.open(config)) {
+            param->fail(encoder.stage(), encoder.result());
             return;
         }
-        CGIFrgb_FrameConfig fconfig = { 0 };
-        fconfig.fmtChan = CGIF_CHAN_FMT_RGB;
-        fconfig.attrFlags = CGIF_RGB_FRAME_ATTR_NO_DITHERING;
+        TimedGifFrames timeline(encoder);
         GdiFrameTarget frame;
         if (!frame.create(param->w, param->h)) {
-            cgif_rgb_close(pGIF);
-            fclose(file);
-            param->failed = true;
+            param->fail(L"创建屏幕采集缓冲区", GetLastError());
             return;
         }
         std::vector<unsigned char> bgra_buffer((size_t)param->w * 4 * param->h);
         std::vector<unsigned char> rgb_buffer((size_t)ow * oh * 3);
-        int frameCount = 0;
-        // Quantize absolute frame timestamps, not each interval independently.
-        // 60 FPS alternates 10/20 ms; some players clamp 10 ms to a longer delay.
         const double frameMs = 1000.0 / (param->fps > 0 ? param->fps : 10);
         CaptureTick tick;
         while (!param->isFinish) {
@@ -627,19 +634,20 @@ namespace VideoGif {
                 continue;
             }
             tick.waitNext(std::chrono::duration<double, std::milli>(frameMs));
-            grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh);
-            fconfig.pImageData = rgb_buffer.data();
-            fconfig.delay = static_cast<uint16_t>(RecordingTiming::frameDelay(frameCount, param->fps, 100));
-            // 写盘失败（磁盘满/回调出错）直接收尾，别继续抓一堆编不进去的帧。
-            if (cgif_rgb_addframe(pGIF, &fconfig) < 0) {
-                param->failed = true;
+            const auto capturedAt = param->clock.sample();
+            if (!capturedAt || param->isFinish) continue;
+            if (!grabFrame(frame.screen, frame.mem, frame.bits, param, bgra_buffer, rgb_buffer, ow, oh)) break;
+            if (!timeline.capture(rgb_buffer, *capturedAt)) {
+                param->fail(encoder.stage(), encoder.result());
                 break;
             }
-            ++frameCount;
         }
-        cgif_rgb_close(pGIF);
-        fclose(file);
-        if (frameCount == 0) param->failed = true;
+        if (!timeline.hasFrame()) param->fail(L"录制未产生任何画面");
+        if (!param->failed && !timeline.finish(param->clock.endTick()))
+            param->fail(encoder.stage(), encoder.result());
+        if (!encoder.close()) param->fail(encoder.stage(), encoder.result());
+        // fwrite may have only filled the CRT buffer. fclose is the final disk write.
+        if (fclose(fileOwner.release()) != 0) param->fail(L"刷新或关闭动图文件", errno);
     }
 
     // 入口：按「动图格式」分派
@@ -656,7 +664,8 @@ namespace VideoGif {
     inline void createGifCpp(GifParam* param)
     {
         try { createGifBody(param); }
-        catch (...) { param->failed = true; param->isFinish = true; }
+        catch (const std::bad_alloc&) { param->fail(L"分配动图内存", ERROR_NOT_ENOUGH_MEMORY); param->isFinish = true; }
+        catch (...) { param->fail(L"动图录制发生异常"); param->isFinish = true; }
     }
 
     // 采集线程总入口：GDI / cgif / 显卡驱动里偶尔会有访问违例，录制失败可以，
@@ -666,7 +675,7 @@ namespace VideoGif {
 #if defined(_MSC_VER)
         __try { createGifCpp(param); }
         __except (EXCEPTION_EXECUTE_HANDLER) {
-            param->failed = true;
+            param->fail(L"动图录制发生系统异常", GetExceptionCode());
             param->isFinish = true;
         }
 #else
