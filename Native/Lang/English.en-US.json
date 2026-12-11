@@ -474,6 +474,7 @@
     "pinWheelOpacity": "Adjust opacity",
     "pinAutoOcr": "Auto OCR on pin",
     "pinAutoFit": "Auto fit window",
+    "pinDoubleClickClose": "Double-click to close pin",
     "pinDoubleClick": "Double-click action",
     "pinDoubleThumb": "Toggle thumbnail mode",
     "pinDoubleClose": "Close pin",

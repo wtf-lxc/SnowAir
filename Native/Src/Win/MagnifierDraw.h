@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <vector>
 #include <windows.h>
 #include "MouseFxParams.h"
@@ -47,7 +48,7 @@ namespace MagnifierDraw
 			spec.center.x + r + 1, spec.center.y + r + 1 };
 	}
 
-	inline BYTE* pixelAt(std::vector<BYTE>& dst, int w, int h, int x, int y, bool bottomUp)
+	inline BYTE* pixelAt(std::span<BYTE> dst, int w, int h, int x, int y, bool bottomUp)
 	{
 		const int row = bottomUp ? h - 1 - y : y;
 		return dst.data() + ((size_t)row * w + x) * 4;
@@ -127,7 +128,7 @@ namespace MagnifierDraw
 	}
 
 	// 把镜头叠到一帧上。x/y 是镜头左上角的桌面坐标；origin 是帧左上角的桌面坐标。
-	inline void blit(std::vector<BYTE>& dst, int w, int h, int originX, int originY,
+	inline void blit(std::span<BYTE> dst, int w, int h, int originX, int originY,
 		bool bottomUp, int x, int y, const BYTE* lens, int lensSize)
 	{
 		if (!lens || w <= 0 || h <= 0 || lensSize <= 0) return;
@@ -158,7 +159,7 @@ namespace MagnifierDraw
 	}
 
 	// 录制侧入口：先从帧里裁出源图（避免边读边写），再 render，最后叠回帧。
-	inline void draw(std::vector<BYTE>& dst, int w, int h, int originX, int originY,
+	inline void draw(std::span<BYTE> dst, int w, int h, int originX, int originY,
 		const Spec& spec, bool bottomUp = true)
 	{
 		if (w <= 0 || h <= 0 || spec.sizePx <= 0) return;
@@ -205,7 +206,7 @@ namespace MagnifierDraw
 		std::vector<BYTE> cursorPix;   // top-down BGRA，straight alpha
 	};
 
-	inline void drawClickOverlay(std::vector<BYTE>& dst, int w, int h,
+	inline void drawClickOverlay(std::span<BYTE> dst, int w, int h,
 		int originX, int originY, const ClickOverlayFrame& state, bool bottomUp = true)
 	{
 		if (!state.enabled || w <= 0 || h <= 0 || dst.size() < (size_t)w * h * 4) return;

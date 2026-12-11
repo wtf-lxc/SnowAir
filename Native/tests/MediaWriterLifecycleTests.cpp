@@ -37,6 +37,19 @@ int main() {
         MediaWriter writer; check(writer.Start(sink,0,1,nullptr)); writer.Abort();
         check(sink->finalizes==0); // Zero-frame cancellation must not call the MP4 finalizer.
     }
+    {
+        VideoFramePool pool;
+        check(pool.Init(64, 1));
+        const int first = pool.Acquire();
+        check(first == 0);
+        CComPtr<IMFSample> retained = pool.Sample(first);
+        CComPtr<IMFMediaBuffer> retainedBuffer = pool.Buffer(first);
+        pool.Release(first);
+        const int next = pool.Acquire();
+        check(next == first);
+        check(pool.Sample(next) != retained && pool.Buffer(next) != retainedBuffer);
+        pool.Release(next);
+    }
     for(int mode=0;mode<3;mode++) {
         CComPtr<CountingSink> sink; sink.Attach(new CountingSink);
         sink->failWrite=mode==1; sink->failFinalize=mode==2;

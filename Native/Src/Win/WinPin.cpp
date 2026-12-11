@@ -3,7 +3,6 @@
 #include <thread>
 #include "../Tool/ToolCap.h"
 #include "../Tool/ToolSub.h"
-#include "../Tool/IconCodes.h"
 #include "../Tool/ToolbarTheme.h"
 #include "../History.h"
 #include "../Shape/ShapeBase.h"
@@ -46,11 +45,6 @@ namespace {
 		if (result < min) result = min;
 		if (result > upper) result = upper;
 		return result;
-	}
-
-	bool ptInRect(const D2D1_RECT_F& r, POINT pos)
-	{
-		return pos.x >= r.left && pos.x < r.right && pos.y >= r.top && pos.y < r.bottom;
 	}
 
 	// 底图像素指纹：尺寸 + 全部像素，用来判断「是不是同一张图又贴了一次」。
@@ -115,14 +109,10 @@ WinPin::WinPin(int x, int y, int w, int h, const std::vector<BYTE>* data, const 
 	onMoved.add([this]() { if (editing) layoutTools(); refreshOcrPanel(); });
 	onDpiChanged.add([this]() {
 		dpiChanged = true;
-		// 图标布局按创建时的 dpi 定格（宽高 32*dpi、字号 18*dpi，见 makeHoverIcon），
-		// 而按钮底座每次按当前 dpi 算（见 lockBtnRect）。跨屏后只更新 dpi 不重建图标，
-		// 底座缩小、图标仍居在旧尺寸的布局里，就向右下偏出圆圈。换 dpi 必须重建再重画。
-		refreshDpiResources();
+		if (scaleTip) refreshTip();
 		refresh();
 		if (toolOcr && toolOcr->hwnd) {
 			refreshOcrPanel();
-			toolOcr->repaintChrome();   // 控件由识别浮层镜像绘制，也要跟着重画
 		}
 	});
 	onSizeChanged.add([this]() {
@@ -145,11 +135,12 @@ WinPin::WinPin(int x, int y, int w, int h, const std::vector<BYTE>* data, const 
 		edgeResize = 0;
 	});
 	onMouseWheel.add([this](POINT pos, float space) {
-		if (locked || thumbnail) return;
+		if (locked) return;
 		if (GetKeyState(VK_CONTROL) & 0x8000) {
-			applyScale(scale * (space > 0 ? 1.1f : 1.f / 1.1f), pos);
+			adjustOpacityByWheel(space);
 			return;
 		}
+		if (thumbnail) return;
 		if (editing) {
 			// 编辑态普通滚轮仍归标注（避免与标注交互冲突）
 			if (!shapeHover) return;
@@ -167,15 +158,19 @@ WinPin::WinPin(int x, int y, int w, int h, const std::vector<BYTE>* data, const 
 			adjustOpacityByWheel(space);
 			return;
 		}
-		const float steps = space / 60.f;   // space = 格数 * 60 * dpi
+		const float steps = space / (60.f * dpi);
 		const float factor = std::pow(1.1f, steps);
 		if (zoomMode == ZoomMode::Crop) {
 			cropScale = std::clamp(cropScale * factor, 1.f, 10.f);
 			refresh();
 			return;
 		}
+		float nextScale = scale * factor;
+		// 还原为精确的原图比例，下一次滚动即可越过这一档。
+		if ((scale < 1.f && nextScale >= 1.f) || (scale > 1.f && nextScale <= 1.f)
+			|| std::abs(nextScale - 1.f) < 0.00001f) nextScale = 1.f;
 		if (wheelAction == 0) {
-			applyScale(scale * factor, pos);
+			applyScale(nextScale, pos);
 			return;
 		}
 		const float dL = (float)pos.x;
@@ -188,7 +183,7 @@ WinPin::WinPin(int x, int y, int w, int h, const std::vector<BYTE>* data, const 
 		else if (nearest == dR) anchor = POINT{ (LONG)std::lround(this->w), pos.y };
 		else if (nearest == dT) anchor = POINT{ pos.x, 0 };
 		else                    anchor = POINT{ pos.x, (LONG)std::lround(this->h) };
-		applyScale(scale * factor, anchor);
+		applyScale(nextScale, anchor);
 	});
 	onTimer.add([this](UINT id) { this->onTimerCB(id); });
 	onKeyDown.add([this](UINT key) { this->onKey(key); });
@@ -331,8 +326,8 @@ void WinPin::applyScale(float newScale, POINT anchor)
 	auto sz = getImgSize();
 	if (sz.width == 0 || sz.height == 0) return;
 	auto maxScale = std::max(1.f, std::min(10.f, 16000.f / std::max(sz.width, sz.height)));
-	newScale = std::clamp(newScale, 0.1f, maxScale);
-	if (std::abs(newScale - scale) < 0.0001f) return;
+	newScale = std::clamp(newScale, kMinScale, maxScale);
+	if (newScale == scale) return;
 	if (editingText) editingText->finishEdit();
 	auto imgX = anchor.x / scale;
 	auto imgY = anchor.y / scale;
@@ -484,8 +479,6 @@ void WinPin::setEditing(bool on)
 		cropCenterX = -1.f; cropCenterY = -1.f;
 	}
 	editing = on;
-	hoverBtn = HoverBtn::None;
-	hoverChromeVisible = false;
 	if (on) {
 		captureEditBaseline();
 		clearMainToolUserPlaced();
@@ -626,36 +619,8 @@ WinPin* WinPin::initFromData(int x, int y, int w, int h, std::vector<BYTE>& data
 	return ptr;
 }
 
-Microsoft::WRL::ComPtr<IDWriteTextLayout> WinPin::makeHoverIcon(const wchar_t* code)
-{
-	ComPtr<IDWriteTextLayout> out;
-	auto d2d = Ling::D2D::get();
-	auto* format = d2d->getTextFormat(Icon::Family);
-	const float slot = kBtn * dpi;
-	d2d->dwriteFactory->CreateTextLayout(code, 1, format, slot, slot, out.GetAddressOf());
-	if (out) {
-		out->SetFontSize(18.f * dpi, { 0, 1 });
-		out->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-		out->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-	}
-	return out;
-}
-
-// 图标与缩放提示里都带着 dpi（布局边长 + 字号），只能在对应 dpi 下用。
-// 贴图跨屏后由 WinBase 更新 dpi，这里必须按新 dpi 重建一次；否则它们仍是旧 dpi 的尺寸，
-// 与按新 dpi 计算的按钮底座对不上（图标偏出圆圈、右下角错位）。
-void WinPin::refreshDpiResources()
-{
-	iconLock = makeHoverIcon(Icon::Lock);
-	iconUnlock = makeHoverIcon(Icon::Unlock);
-	iconEdit = makeHoverIcon(Icon::Pen);
-	iconClose = makeHoverIcon(Icon::Cancel);
-	if (scaleTip) refreshTip();   // 没显示过提示就不必建
-}
-
 void WinPin::refreshScaleTip()
 {
-	// 缩放提示优先：Ctrl+滚轮缩放期间就算上一秒还在调透明度，这里也要切回缩放百分比。
 	tipKind = 0;
 	refreshTip();
 }
@@ -678,16 +643,11 @@ void WinPin::showOpacityTip()
 
 void WinPin::adjustOpacityByWheel(float space)
 {
-	// 一格滚轮 = 5%：space 一格为 60*dpi（见 WinBase::mouseWheel），即 delta/WHEEL_DELTA * 5。
-	// 用"在现值上叠加"而不是"按方向 ±5"：高精度滚轮 / 触摸板的 delta 不一定是 120 的整数倍，
-	// 按比例叠加后取整，连续小步也能顺滑变化。
-	const int next = std::clamp(
-		opacityPercent + (int)std::lround(space / (60.f * dpi) * 5.f), 10, 100);
+	const float target = std::clamp(opacityPercent + opacityWheelRemainder + space / (60.f * dpi) * 5.f, 10.f, 100.f);
+	const int next = static_cast<int>(std::lround(target));
 	// 改的就是贴图自己的不透明度（与编辑工具栏里的「透明度」同一个值、同一份落盘设置）。
-	// 悬停时画面本会抬到 100%（见 effectiveOpacity）：这次悬停期间要按设定值绘制，
-	// 否则滚轮在转、画面却一直是实的，看不出调了多少；鼠标移出后恢复常规悬停显示。
-	opacityWheelShown = true;
 	setOpacityPercent(next);   // 值没变时内部会提前返回，这里统一再刷一次（提示文字也要更新）
+	opacityWheelRemainder = target - next;
 	showOpacityTip();
 	setTimer(800, 101);
 	refresh();
@@ -718,9 +678,6 @@ void WinPin::onCreated()
 		Ling::Color(Setting::get()->getPinBorderColor()).getD2DColor(), borderBrush.GetAddressOf());
 	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(0x000000, 0.46f), brushTipBg.GetAddressOf());
 	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), brushTipText.GetAddressOf());
-	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0.45f), hoverBtnBg.GetAddressOf());
-	d2d->deviceContext->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), hoverIconBrush.GetAddressOf());
-	refreshDpiResources();
 	// 功能设置 · 贴图：自动缩放窗口 —— 图比工作区大时等比缩到工作区内（只缩不放）
 	if (Setting::get()->getPinAutoFit()) {
 		const auto imgSz = getImgSize();
@@ -732,7 +689,7 @@ void WinPin::onCreated()
 			const float availH = (float)(mi.rcWork.bottom - mi.rcWork.top);
 			const float fit = (std::min)(availW / (float)imgSz.width, availH / (float)imgSz.height);
 			if (fit < 1.f) {
-				scale = (std::max)(0.1f, fit);
+				scale = (std::max)(kMinScale, fit);
 				applyWinSize();
 				const int maxX = (std::max)((int)mi.rcWork.left, (int)mi.rcWork.right - (int)std::lround(w));
 				const int maxY = (std::max)((int)mi.rcWork.top, (int)mi.rcWork.bottom - (int)std::lround(h));
@@ -751,112 +708,15 @@ void WinPin::onCreated()
 	if (!WinCap::get()) CaptureEsc::claim(hwnd);
 }
 
-D2D1_RECT_F WinPin::lockBtnRect() const
+bool WinPin::isCompactPin() const
 {
-	const float s = kBtn * dpi;
-	const float inset = kBtnInset * dpi;
-	return D2D1::RectF(inset, inset, inset + s, inset + s);
+	return std::lround(scale * 100.f) <= 20 || w < 200.f * dpi || h < 120.f * dpi;
 }
 
-D2D1_RECT_F WinPin::closeBtnRect() const
+void WinPin::toggleLocked()
 {
-	const float s = kBtn * dpi;
-	const float inset = kBtnInset * dpi;
-	return D2D1::RectF(w - inset - s, inset, w - inset, inset + s);
-}
-
-D2D1_RECT_F WinPin::editBtnRect() const
-{
-	const auto close = closeBtnRect();
-	const float s = kBtn * dpi;
-	const float gap = kBtnGap * dpi;
-	return D2D1::RectF(close.left - gap - s, close.top, close.left - gap, close.bottom);
-}
-
-bool WinPin::hidesHoverChrome() const
-{
-	// 太小的贴图上三个 32px 控件会互相压住（还会盖掉半张图），索性全部收起；
-	// 右键菜单仍走 showContextMenu，功能不会被小尺寸锁住。
-	// 阈值乘 dpi：控件本身按 dpi 放大，判断标准也跟着走，逻辑尺寸始终是 50。
-	return w < kChromeMinSide * dpi || h < kChromeMinSide * dpi;
-}
-
-bool WinPin::hidesEditClose() const
-{
-	// 小贴图只留左上角锁按钮：编辑/关闭在右键菜单里都有，
-	// 这两个按钮靠右排开，尺寸一小就把画面挡掉大半。
-	return w < kEditCloseMinWidth * dpi || h < kEditCloseMinHeight * dpi;
-}
-
-WinPin::HoverBtn WinPin::hitHoverBtn(POINT pos) const
-{
-	if (editing || thumbnail || !isMouseIn) return HoverBtn::None;
-	return hitHoverBtnAt(pos);
-}
-
-// 悬停控件显隐的唯一入口：命中 / 显隐没变就什么也不做，变了才重绘。
-// 识别浮层开着时控件画在浮层里，必须让浮层也重画，否则看起来就是"三个控件没了"。
-void WinPin::syncHoverChrome(POINT pos)
-{
-	const auto hit = hitHoverBtn(pos);
-	const bool show = isMouseIn;
-	if (hit == hoverBtn && show == hoverChromeVisible) return;
-	hoverBtn = hit;
-	hoverChromeVisible = show;
+	locked = !locked;
 	refresh();
-	if (toolOcr && toolOcr->hwnd) toolOcr->repaintChrome();
-}
-
-void WinPin::hideHoverChrome()
-{
-	if (hoverBtn == HoverBtn::None && !hoverChromeVisible) return;
-	hoverBtn = HoverBtn::None;
-	hoverChromeVisible = false;
-	refresh();
-	if (toolOcr && toolOcr->hwnd) toolOcr->repaintChrome();
-}
-
-WinPin::HoverBtn WinPin::hitHoverBtnAt(POINT pos) const
-{
-	// 小尺寸贴图不画控件，也不能点中看不见的按钮（右键要能落到菜单上）
-	if (hidesHoverChrome()) return HoverBtn::None;
-	if (ptInRect(lockBtnRect(), pos)) return HoverBtn::Lock;
-	if (!locked && !hidesEditClose()) {
-		if (ptInRect(editBtnRect(), pos)) return HoverBtn::Edit;
-		if (ptInRect(closeBtnRect(), pos)) return HoverBtn::Close;
-	}
-	return HoverBtn::None;
-}
-
-void WinPin::pinChromeHover(POINT pos)
-{
-	if (editing || thumbnail || !toolOcr || !toolOcr->hwnd) return;
-	const bool inside = pos.x >= 0 && pos.x < (int)std::lround(w)
-		&& pos.y >= 0 && pos.y < (int)std::lround(h);
-	const auto hit = inside ? hitHoverBtnAt(pos) : HoverBtn::None;
-	if (hit == hoverBtn && inside == hoverChromeVisible) return;
-	hoverBtn = hit;
-	hoverChromeVisible = inside;
-	toolOcr->repaintChrome();
-}
-
-bool WinPin::pinChromeDown(POINT pos)
-{
-	if (editing || thumbnail || !toolOcr || !toolOcr->hwnd) return false;
-	const auto hit = hitHoverBtnAt(pos);
-	if (hit == HoverBtn::None) return false;
-	if (hit == HoverBtn::Lock) {
-		locked = !locked;
-		refresh();
-		toolOcr->repaintChrome();
-	}
-	else if (hit == HoverBtn::Edit) {
-		setEditing(true);
-	}
-	else if (hit == HoverBtn::Close) {
-		close();
-	}
-	return true;
 }
 
 void WinPin::raiseOcrPanel()
@@ -870,33 +730,6 @@ void WinPin::raiseOcrPanel()
 	if (hwnd && hwnd != toolOcr->hwnd) {
 		SetWindowPos(hwnd, toolOcr->hwnd, 0, 0, 0, 0,
 			SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-	}
-}
-
-void WinPin::paintHoverBtn(ID2D1DeviceContext* ctx, const D2D1_RECT_F& r, IDWriteTextLayout* icon, uint32_t iconColor, bool hovered)
-{
-	if (!hoverBtnBg || !hoverIconBrush) return;
-	hoverBtnBg->SetColor(D2D1::ColorF(0, 0, 0, hovered ? 0.6f : 0.45f));
-	const float cx = (r.left + r.right) * 0.5f;
-	const float cy = (r.top + r.bottom) * 0.5f;
-	const float rad = (r.right - r.left) * 0.5f;
-	ctx->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), hoverBtnBg.Get());
-	if (icon) {
-		hoverIconBrush->SetColor(Ling::Color(iconColor).getD2DColor());
-		ctx->DrawTextLayout({ r.left, r.top }, icon, hoverIconBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
-	}
-}
-
-void WinPin::paintHoverChrome(ID2D1DeviceContext* ctx)
-{
-	if (editing || !hoverChromeVisible) return;
-	// 小尺寸贴图不画悬停控件（锁/编辑/关闭）：三个圆圈会把小图整块盖住
-	if (hidesHoverChrome()) return;
-	paintHoverBtn(ctx, lockBtnRect(), locked ? iconLock.Get() : iconUnlock.Get(),
-		locked ? Icon::ColorActive : 0xFFFFFFFFu, hoverBtn == HoverBtn::Lock);
-	if (!locked && !hidesEditClose()) {
-		paintHoverBtn(ctx, editBtnRect(), iconEdit.Get(), 0xFFFFFFFFu, hoverBtn == HoverBtn::Edit);
-		paintHoverBtn(ctx, closeBtnRect(), iconClose.Get(), Icon::ColorCancel, hoverBtn == HoverBtn::Close);
 	}
 }
 
@@ -930,8 +763,7 @@ void WinPin::layout()
 		* D2D1::Matrix3x2F::Translation(-f * src.left, -f * src.top);
 
 	// 画面层不透明度（最外层）：淡「底图 + 标注 + 边框」三者；
-	// 悬停按钮 / 缩放提示留在图层外（不变淡）。
-	const float op = effectiveOpacity();
+	const float op = opacityPercent / 100.f;
 	const bool useLayer = op < 0.999f;
 	if (useLayer) {
 		if (!opacityLayer) ctx->CreateLayer(nullptr, opacityLayer.GetAddressOf());
@@ -977,9 +809,7 @@ void WinPin::layout()
 			D2D1::RoundedRect(D2D1::RectF(hw, hw, w - hw, h - hw), borderRad, borderRad), borderBrush.Get(), sw);
 	}
 	if (useLayer) ctx->PopLayer();
-	if (!editing && !thumbnail) paintScaleTip(ctx);
-	// 识别浮层开着时，控件改由浮层镜像绘制（它压在贴图之上），这里不再重复画
-	if (!thumbnail && !(toolOcr && toolOcr->hwnd)) paintHoverChrome(ctx);
+	if ((!editing && !thumbnail) || tipKind == 1) paintScaleTip(ctx);
 	canvas->finishPaint();
 }
 
@@ -1006,19 +836,6 @@ D2D1_RECT_F WinPin::cropSourceRect(float& f) const
 	return D2D1::RectF(sx, sy, sx + srcW, sy + srcH);
 }
 
-float WinPin::effectiveOpacity() const
-{
-	// 悬停显示原图（未编辑时按 100%），移开恢复设定值。
-	// 拖动过程中不恢复原图（否则一拖就变实，手感和观感都很跳）。
-	// 编辑态同样按设定值绘制 —— 否则编辑工具栏里的「透明度」滑条拖了没反应。
-	// 锁定态没有可交互的悬停控件（只剩解锁按钮），不需要"悬停看原图"这层临时提亮，
-	// 否则锁成半透明当描摹底图时，鼠标一放上去就变实，反而没法用。
-	// 滚轮调过透明度后（opacityWheelShown，鼠标移出即失效）同样按设定值绘制，
-	// 否则刚调好的透明度会被"悬停显示原图"立刻盖掉，看不见调了多少。
-	if (!locked && !editing && isMouseIn && !annotMouseDown && !opacityWheelShown) return 1.f;
-	return std::clamp(opacityPercent, 10, 100) / 100.f;
-}
-
 void WinPin::onMinMaxInfo(MINMAXINFO* mmi)
 {
 	auto [x, y, w, h] = App::get()->getScreenArea();
@@ -1040,32 +857,18 @@ void WinPin::onDown(POINT pos, BOOL isRight)
 	PinShake::cancel(shakeState, hwnd);
 	// 识别浮层开着时，任何一次点击（可能把本窗抬到最前）之后都要把它抬回来
 	raiseOcrPanel();
-	const auto hit = hitHoverBtn(pos);
-	if (hit != HoverBtn::None) {
-		if (hit == HoverBtn::Lock) {
-			locked = !locked;
-			refresh();
-		}
-		else if (hit == HoverBtn::Edit) {
-			setEditing(true);
-		}
-		else if (hit == HoverBtn::Close) {
-			close();
-		}
+	// 非编辑：右键弹菜单（菜单已开时收起）
+	if (!editing && isRight) {
+		if (PinMenu::isOpen()) { PinMenu::closeMenu(); return; }
+		POINT screenPt = pos;
+		ClientToScreen(hwnd, &screenPt);
+		showContextMenu(screenPt);
 		return;
 	}
 	if (locked) return;
 	if (!editing) {
-		// 非编辑：右键弹菜单（菜单已开时收起）
-		if (isRight) {
-			if (PinMenu::isOpen()) { PinMenu::closeMenu(); return; }
-			POINT screenPt = pos;
-			ClientToScreen(hwnd, &screenPt);
-			showContextMenu(screenPt);
-			return;
-		}
 		// 识别结果开着：文字区域归文字（编辑/拖选），只有空白区域才拖窗、双击缩略图
-		if (!thumbnail && toolOcr && toolOcr->hwnd && toolOcr->hitText(pos)) return;
+		if (!thumbnail && !isCompactPin() && toolOcr && toolOcr->hitText(pos)) return;
 		// 双击：按设置 → 缩略图 / 关闭
 		POINT screenPos = pos;
 		ClientToScreen(hwnd, &screenPos);
@@ -1076,6 +879,7 @@ void WinPin::onDown(POINT pos, BOOL isRight)
 		annotLastDownTime = now;
 		annotLastDownPos = screenPos;
 		if (dbl) {
+			annotLastDownTime = 0;
 			if (Setting::get()->getPinDoubleClickAction() == 1) close();
 			else if (thumbnail) exitThumbnail();
 			else enterThumbnail(pos);
@@ -1105,26 +909,15 @@ void WinPin::onDown(POINT pos, BOOL isRight)
 
 void WinPin::onMove(POINT pos)
 {
-	// 鼠标移出贴图（mouseLeave 以 INT_MAX 回调进来）：结束这次的"滚轮调透明度"会话，
-	// 下次重新悬停仍按常规显示原图（见 effectiveOpacity）。
-	if (!isMouseIn) opacityWheelShown = false;
 	// 兜底：鼠标已松开却未收到 up（系统对话框 / 捕获丢失）时，避免贴图继续跟随鼠标
 	const bool lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-	if ((annotMouseDown || edgeResize) && pos.x != INT_MAX && !lbtnDown) {
+	if ((annotMouseDown || edgeResize) && pos.x != INT_MAX && GetCapture() != hwnd && !lbtnDown) {
 		annotMouseDown = false;
 		hasDragged = false;
 		edgeResize = 0;
 		if (GetCapture() == hwnd) ReleaseCapture();
 	}
 	if (pos.x == INT_MAX) {
-		// 识别浮层开着：悬停态由浮层的轮询统一维护（光标移到浮层上会先收到这里的 MOUSELEAVE）
-		if (toolOcr && toolOcr->hwnd && !thumbnail) return;
-		if (hoverBtn != HoverBtn::None || hoverChromeVisible) {
-			this->hideHoverChrome();
-		}
-		else {
-			refresh();   // 悬停原图 → 移开恢复设定不透明度
-		}
 		if (editing) annotMove(pos);
 		return;
 	}
@@ -1148,17 +941,18 @@ void WinPin::onMove(POINT pos)
 		return;
 	}
 	if (!editing) {
-		// 正在拖动贴图：先把悬停控件（锁 / 编辑 / 关闭）收起来，拖的时候画面干净、也不会误触；
-		// 拖动期间不再更新悬停态，松手后由 onUp 按光标位置恢复
 		if (annotMouseDown && !locked) {
-			if (!hasDragged) {
-				hasDragged = true;
-				this->hideHoverChrome();
+			if (pos.x == annotPressPos.x && pos.y == annotPressPos.y) return;
+			POINT screenPos = pos;
+			ClientToScreen(hwnd, &screenPos);
+			if (std::abs(screenPos.x - annotLastDownPos.x) >= GetSystemMetrics(SM_CXDRAG)
+				|| std::abs(screenPos.y - annotLastDownPos.y) >= GetSystemMetrics(SM_CYDRAG)) {
+				annotLastDownTime = 0;
 			}
+			hasDragged = true;
 			setPosition(x + pos.x - annotPressPos.x, y + pos.y - annotPressPos.y);
 			return;
 		}
-		this->syncHoverChrome(pos);
 		return;
 	}
 	annotMove(pos);
@@ -1172,12 +966,9 @@ void WinPin::onUp(POINT pos, BOOL isRight)
 		return;
 	}
 	if (!editing) {
-		const bool wasDragging = hasDragged;
 		annotMouseDown = false;
 		hasDragged = false;
 		if (GetCapture() == hwnd) ReleaseCapture();
-		// 拖动期间控件是收起的：松手后按当前光标位置重新决定显隐，不用等下一次移动
-		if (wasDragging && pos.x != INT_MAX && pos.y != INT_MAX) this->syncHoverChrome(pos);
 		return;
 	}
 	annotUp(pos, isRight);
@@ -1439,12 +1230,11 @@ BOOL WinPin::setCursor()
 		return TRUE;
 	}
 	if (!editing) {
-		if (hoverBtn != HoverBtn::None) SetCursor(LoadCursor(nullptr, IDC_HAND));
-		else if (locked) SetCursor(LoadCursor(nullptr, IDC_ARROW));
+		POINT pt{};
+		GetCursorPos(&pt);
+		ScreenToClient(hwnd, &pt);
+		if (locked) SetCursor(LoadCursor(nullptr, IDC_ARROW));
 		else {
-			POINT pt{};
-			GetCursorPos(&pt);
-			ScreenToClient(hwnd, &pt);
 			const int e = hitResizeEdges(pt);
 			if (e) {
 				const bool l = (e & 1) != 0, t = (e & 2) != 0, r = (e & 4) != 0, b = (e & 8) != 0;
@@ -1482,7 +1272,7 @@ void WinPin::applyEmptyToolCursor()
 
 int WinPin::hitResizeEdges(POINT pos) const
 {
-	if (thumbnail) return 0;
+	if (thumbnail || isCompactPin()) return 0;
 	const int m = (int)std::lround(7 * dpi);
 	int e = 0;
 	if (pos.x <= m) e |= 1;
@@ -1501,8 +1291,6 @@ void WinPin::enterThumbnail(POINT cursorClientPos)
 	preThumbScale = scale;
 	thumbnail = true;
 	locked = false;
-	hoverBtn = HoverBtn::None;
-	hoverChromeVisible = false;
 
 	const int thumb = std::max(16, (int)std::lround(50 * dpi));
 	POINT g = cursorClientPos;
@@ -1593,6 +1381,7 @@ void WinPin::setZoomMode(ZoomMode m)
 
 void WinPin::setOpacityPercent(int percent)
 {
+	opacityWheelRemainder = 0.f;
 	percent = std::clamp(percent, 10, 100);
 	if (opacityPercent == percent) return;
 	opacityPercent = percent;
@@ -1798,14 +1587,7 @@ void WinPin::applyOcrResult(unsigned gen, OcrResult result, std::vector<BYTE> px
 	toolOcr = std::make_unique<ToolOcr>(this, result, false, std::move(px), imgW, imgH);
 	// 贴图叠加：不显示右上角复制按钮；只有识别文本框接收鼠标事件（可选中/复制），其余穿透。
 	// 必须在建窗之前设置。
-	toolOcr->setPinOverlay(true);
-	// 浮层压在贴图之上：锁定/编辑/关闭改由浮层镜像绘制并转发点击，
-	// 否则识别文字会压住贴图控件（控件本来该在最顶部）。
-	toolOcr->setChromePainter([this](ID2D1DeviceContext* ctx) { paintHoverChrome(ctx); });
-	toolOcr->setChromeHover([this](POINT pos) { pinChromeHover(pos); });
-	toolOcr->setChromeHitTest(
-		[this](POINT pos) { return !thumbnail && hitHoverBtnAt(pos) != HoverBtn::None; },
-		[this](POINT pos) { return pinChromeDown(pos); });
+	toolOcr->setPinOverlay(this);
 	toolOcr->createNativeWindow(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP);
 	// 浮层盖住的是贴图**窗口**（含缩放后的画面），不是原图像素尺寸
 	const D2D1_RECT_F r = D2D1::RectF(0, 0, w, h);
@@ -1813,8 +1595,6 @@ void WinPin::applyOcrResult(unsigned gen, OcrResult result, std::vector<BYTE> px
 	// 贴图与浮层同为置顶窗：不仅要把浮层放进置顶组，还要把它排到贴图之上，
 	// 否则识别完高亮看不见、拖选也点不到（见 raiseOcrPanel）。
 	raiseOcrPanel();
-	// 首次布局时把当前悬停态下的控件一起画出来（鼠标本来就停在贴图上时不用再等一次移动）
-	toolOcr->repaintChrome();
 	// 识别只生成可拖选/可复制的透明文本层，不主动写剪贴板；用户选中后自己 Ctrl+C。
 	// 贴图识别的是同一张图，结果出来之后就不会再需要引擎了 —— 立刻还回去（常驻约 100MB），
 	// 仅在更换贴图或重新识别时重建，避免其随贴图长期驻留。
@@ -1852,6 +1632,14 @@ void WinPin::showContextMenu(POINT screenPt)
 	};
 	auto sep = [&]() { PinMenu::Item it; it.separator = true; items.push_back(it); };
 
+	if (!thumbnail) {
+		add(Lang::get(L"pin.menuLock"), [this]() { toggleLocked(); }, true, locked);
+		if (locked) {
+			PinMenu::popup(std::move(items), screenPt);
+			return;
+		}
+		sep();
+	}
 	add(Lang::get(L"pin.menuCopy"), [this]() { copyToClipboard(); });
 	add(Lang::get(L"pin.menuCopyFile"), [this]() {
 		std::vector<BYTE> pixels;

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <vector>
 #include "../Shape/LaserStroke.h"
 #include "MouseFxParams.h"
@@ -191,7 +192,7 @@ namespace MouseFxDraw
 	}
 
 	// 把预乘 BGRA 效果层叠到帧上（镜头之后、光标之前）
-	inline void blend(std::vector<BYTE>& dst, int w, int h, bool bottomUp,
+	inline void blend(std::span<BYTE> dst, int w, int h, bool bottomUp,
 		int originX, int originY, const BYTE* src, int ox, int oy, int ow, int oh)
 	{
 		if (!src || w <= 0 || h <= 0 || ow <= 0 || oh <= 0) return;

@@ -3,6 +3,7 @@
 #include <functional>
 #include "../Ocr/OcrTypes.h"
 
+class WinPin;
 class Tip;
 class ToolOcrCompare;
 // 选区 OCR/翻译结果浮层：底色取自选区原图（采样）+ 多块可编辑文本
@@ -16,23 +17,11 @@ public:
 	void syncToMask(const D2D1_RECT_F& maskRect, int hostX, int hostY);
 	// 宿主是贴图时置 true（须在建窗之前设）：不显示右上角复制按钮；
 	// 且只有识别文本框接收鼠标事件（可选中/复制文本），其余区域穿透 —— 贴图仍能右键弹菜单 / 滚轮缩放。
-	void setPinOverlay(bool on) { pinOverlay_ = on; }
+	void setPinOverlay(WinPin* pin) { pinOverlay_ = pin; }
 	// 贴图宿主用：复制当前选中（无选区则整段）文字，不关闭任何窗口
 	void copyText() { copyAll(); }
 	// 贴图宿主用：客户端坐标是否落在识别文字（含背景块）上 —— 落上则鼠标归文字，不拖窗口
 	bool hitText(POINT client);
-	// 贴图宿主注入：宿主的悬停控件（锁定/编辑/关闭）画在本浮层最上层。
-	// 浮层在贴图之上，两个独立窗口没法互相穿插，只能把控件镜像过来画。
-	void setChromePainter(std::function<void(ID2D1DeviceContext*)> fn) { chromePainter_ = std::move(fn); }
-	// 悬停轮询（浮层客户区坐标；不在贴图上时由宿主自己隐藏控件）
-	void setChromeHover(std::function<void(POINT)> fn) { chromeHover_ = std::move(fn); }
-	// 控件命中 / 按下：返回 true 表示这次按下归控件，由宿主执行动作
-	void setChromeHitTest(std::function<bool(POINT)> hit, std::function<bool(POINT)> down)
-	{
-		chromeHit_ = std::move(hit);
-		chromeDown_ = std::move(down);
-	}
-	void repaintChrome() { if (hwnd) refresh(); }
 	// 「以图片复制」：截图宿主要把当前译文画面拍成图片时，临时收起面板自己的
 	// 按钮 / 提示条 / 对比浮窗，只保留译文与底色块（截图后再恢复）。
 	void setExporting(bool on);
@@ -127,7 +116,7 @@ private:
 	// 覆盖矩形（客户区坐标）：onHitTest 用它把选区外的部分设为穿透
 	D2D1_RECT_F maskRect_{};
 	bool hasMask_{ false };
-	bool pinOverlay_{ false };
+	WinPin* pinOverlay_{ nullptr };
 	bool elementBlock_{ false };   // 选区来自元素查找（单击元素）：宽度按元素外框满排
 	// 上次建编辑框时的面板物理尺寸：仅尺寸变化才重建（拖动只挪窗口，不必重建）。
 	int panelW_{ 0 };
@@ -209,11 +198,6 @@ private:
 	// —— 标注镜像层：盖在识别文字之上的画布 ——
 	Ling::Canvas* annotCanvas_{ nullptr };
 	std::function<void(ID2D1DeviceContext*)> annotPainter_;
-	// —— 贴图控件镜像：压在文字与标注之上（复用标注镜像层，保证新建文字块后仍在最上层）——
-	std::function<void(ID2D1DeviceContext*)> chromePainter_;
-	std::function<void(POINT)> chromeHover_;
-	std::function<bool(POINT)> chromeHit_;
-	std::function<bool(POINT)> chromeDown_;
 	std::function<void(const std::wstring&)> onConfirm_;
 	std::function<void()> onDismiss_;
 	// 双击判定自己做：Ling 的窗口类没带 CS_DBLCLKS，WM_LBUTTONDBLCLK 不会来

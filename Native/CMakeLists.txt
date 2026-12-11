@@ -151,7 +151,7 @@ target_compile_definitions(SnowAir PRIVATE SNOWAIR_LITE)
 target_compile_options(SnowAir PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/bigobj>)
 target_precompile_headers(SnowAir PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/Src/pch.h>")
 target_link_libraries(SnowAir PRIVATE Ling webp libwebpmux webpdemux ZXing dwmapi shcore uxtheme windowsapp comctl32 comdlg32 windowscodecs imm32 version mf mfreadwrite mfplat mfuuid avrt ntdll userenv uiautomationcore oleacc kernel32 user32 gdi32 winspool advapi32 shell32 ole32 oleaut32 uuid)
-set_target_properties(SnowAir PROPERTIES OUTPUT_NAME "SnowAir-Compat-0.1.32.10")
+set_target_properties(SnowAir PROPERTIES OUTPUT_NAME "SnowAir-Compat-0.1.32.15")
 
 include(CTest)
 if(BUILD_TESTING)

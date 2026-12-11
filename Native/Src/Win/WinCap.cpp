@@ -3146,6 +3146,19 @@ LRESULT CALLBACK WinCap::keySubclassProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
 {
 	auto* self = reinterpret_cast<WinCap*>(ref);
 	(void)id;
+	if (self && self->rawClickInput_ && msg == WM_INPUT) {
+		RAWINPUT input{};
+		UINT size = sizeof(input);
+		if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &input, &size,
+				sizeof(RAWINPUTHEADER)) != UINT(-1) && input.header.dwType == RIM_TYPEMOUSE) {
+			const auto buttons = input.data.mouse.usButtonFlags;
+			const DWORD pos = GetMessagePos();
+			const POINT point{ (short)LOWORD(pos), (short)HIWORD(pos) };
+			if (buttons & RI_MOUSE_LEFT_BUTTON_DOWN) self->onGlobalMouseDown(WM_LBUTTONDOWN, point);
+			if (buttons & RI_MOUSE_RIGHT_BUTTON_DOWN) self->onGlobalMouseDown(WM_RBUTTONDOWN, point);
+			if (buttons & RI_MOUSE_MIDDLE_BUTTON_DOWN) self->onGlobalMouseDown(WM_MBUTTONDOWN, point);
+		}
+	}
 	if (self && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == VK_PROCESSKEY
 		&& !self->editingText) {
 		const UINT scan = ((UINT)lp >> 16) & 0xFFu;
@@ -4151,6 +4164,7 @@ void WinCap::onClosed()
     // 会话收工：把输入法还回窗口（不能走"进入文字编辑"那一支，那会把窗口标成编辑态）
     restoreAnnotTextIme();
     captureTrailSessionClosed();
+    setRawClickInput(false);
     RemoveWindowSubclass(hwnd, &WinCap::keySubclassProc, 1);
     deferExitAfterRightUp = false;
     CaptureEsc::release(hwnd);
@@ -4663,7 +4677,7 @@ void WinCap::updateMouseFx()
 
 	// 单击检测：16ms 轮询按键沿，不依赖全局鼠标钩子。钩子在某些环境（权限/远程桌面/
 	// 已运行实例残留）可能装不上，那种情况下波纹和光标放大都会完全没反应。
-	if (haveCursor) {
+	if (haveCursor && !rawClickInput_) {
 		const int vks[3]{ VK_LBUTTON, VK_RBUTTON, VK_MBUTTON };
 		const WPARAM msgs[3]{ WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN };
 		for (int i = 0; i < 3; ++i) {
@@ -4733,15 +4747,44 @@ void WinCap::updateMouseFx()
 	}
 	if (capVideo) capVideo->syncClickOverlay();
 
-	if (dirty) refresh();
+	if (dirty) refreshRecordingMouseFx();
 }
 
-// 「鼠标单击效果」：全局鼠标钩子把按键按下转进来。单击点用屏幕坐标传入，
-// 这里换算成客户区坐标；点在本软件自己的工具栏/属性栏上不算（那是在操作录制器）。
+void WinCap::refreshRecordingMouseFx()
+{
+	// Only chrome draws these effects when capture exclusion is available.
+	// Repainting the full annotation surface too generates extra desktop frames.
+	if (chrome_ && App::supportsCaptureExclusion()) chrome_->refresh();
+	else refresh();
+}
+
+void WinCap::setRawClickInput(bool enable)
+{
+	if (enable == rawClickInput_) return;
+	if (enable && Setting::get()->getMouseClickEffect() == Setting::kMouseClickNone) return;
+
+	// A process can register only one raw input target per device class.
+	UINT count = 0;
+	if (GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE)) == UINT(-1)) return;
+	std::vector<RAWINPUTDEVICE> devices(count);
+	if (count && GetRegisteredRawInputDevices(devices.data(), &count, sizeof(RAWINPUTDEVICE)) == UINT(-1)) return;
+	bool owned = false;
+	for (const auto& device : devices) {
+		if (device.usUsagePage != 1) continue;
+		if (device.usUsage == 0 && (device.dwFlags & RIDEV_PAGEONLY) && enable) return;
+		if (device.usUsage != 2) continue;
+		if (enable) return;
+		owned = device.hwndTarget == hwnd;
+	}
+	if (!enable && !owned) { rawClickInput_ = false; return; }
+	RAWINPUTDEVICE mouse{ 1, 2, DWORD(enable ? RIDEV_INPUTSINK : RIDEV_REMOVE), enable ? hwnd : nullptr };
+	if (RegisterRawInputDevices(&mouse, 1, sizeof(mouse))) rawClickInput_ = enable;
+}
+
 void WinCap::onGlobalMouseDown(WPARAM msg, POINT screenPt)
 {
 	if (msg != WM_LBUTTONDOWN && msg != WM_RBUTTONDOWN && msg != WM_MBUTTONDOWN) return;
-	if (stage != CapStage::Video || !capVideo || !capVideo->isRecording()) return;
+	if (stage != CapStage::Video || !capVideo || !capVideo->isRecording() || capVideo->isPaused()) return;
 	auto* s = Setting::get();
 	if (!s || s->getMouseClickEffect() == Setting::kMouseClickNone) return;
 	if (HWND under = WindowFromPoint(screenPt)) {
@@ -4753,7 +4796,8 @@ void WinCap::onGlobalMouseDown(WPARAM msg, POINT screenPt)
 	ScreenToClient(hwnd, &p);
 	mouseClicks_.push_back({ p, GetTickCount64() });
 	if (mouseClicks_.size() > 8) mouseClicks_.erase(mouseClicks_.begin());
-	refresh();
+	capVideo->syncClickOverlay();
+	refreshRecordingMouseFx();
 }
 
 // 「全屏参考线」在框选阶段的开关：只有截图框选（Select）时十字光标会被细线替代。
@@ -5519,6 +5563,7 @@ void WinCap::startMp4(bool useSpeaker, bool useMic)
 {
     beginVideoCapture();
     if (capVideo) capVideo->startMp4(useSpeaker, useMic);
+    setRawClickInput(true);
     MagLens::get().setBelow(chrome_ && chrome_->hwnd ? chrome_->hwnd : hwnd);
     lensAboveOverlay_ = false;
     if (Setting::get()->getKeyOverlayPos() != Setting::kKeyOverlayNone)
@@ -5537,6 +5582,7 @@ void WinCap::startGif()
 
 std::wstring WinCap::stopRecord(bool userAbort)
 {
+    setRawClickInput(false);
     // Release session input ownership before any synchronous encoder cleanup.
     CaptureEsc::release(hwnd);
     syncGlobalCommandKeys(0);

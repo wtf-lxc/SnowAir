@@ -30,8 +30,8 @@ qrcode_black RCDATA "QRCodeBlack.png"
 qrcode_white RCDATA "QRCodeWhite.png"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,32,10
-PRODUCTVERSION 0,1,32,10
+FILEVERSION 0,1,32,15
+PRODUCTVERSION 0,1,32,15
 FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
 FILEFLAGS 0x1L
@@ -48,12 +48,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "CM-idea"
             VALUE "FileDescription", "SnowAir 轻雪"
-            VALUE "FileVersion", "0.1.32.10"
+            VALUE "FileVersion", "0.1.32.15"
             VALUE "InternalName", "SnowAir.exe"
             VALUE "LegalCopyright", "Copyright (C) CM-idea"
             VALUE "OriginalFilename", "SnowAir.exe"
             VALUE "ProductName", "SnowAir 轻雪"
-            VALUE "ProductVersion", "0.1.32.10"
+            VALUE "ProductVersion", "0.1.32.15"
         END
     END
     BLOCK "VarFileInfo"

@@ -547,6 +547,9 @@ private:
 	LaserStroke::Trail mouseTrail_;
 	std::vector<MouseClickFx> mouseClicks_;
 	// 鼠标按键沿检测（左/右/中）：16ms 轮询，不依赖全局鼠标钩子是否安装成功
+	void refreshRecordingMouseFx();
+	void setRawClickInput(bool enable);
+	bool rawClickInput_ = false;
 	bool mouseBtnDown_[3]{ false, false, false };
 	bool zoomCursorHidden_{ false };
 	// 演示画布里用快捷键临时开关局部放大（不改设置；录制时设置开了也会自动显示）

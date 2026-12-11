@@ -261,12 +261,14 @@ bool loadModule(std::wstring& err)
 }
 
 // 建引擎（已建则直接返回）。det/cls/rec 用官方的 .lwm 权重，字典是 ppocr_keys.txt
+void releaseLocked();
+
 bool ensureEngine(std::wstring& err)
 {
 	// 档位跟着设置走（设置里切了档位 → 放掉旧引擎重建）
 	g_variant = resolveVariant();
 	if (g_ocr && g_variant != g_loadedVariant) {
-		LwPpOcrEngine::release();
+		releaseLocked();
 	}
 	if (g_ocr) return true;
 	if (!loadModule(err)) return false;
@@ -696,7 +698,7 @@ OcrResult LwPpOcrEngine::recognize(int w, int h, const BYTE* bgra)
 	// 单次推理。检测器长边上限通常取 960：小图直接送进去时检测器只按"最大边"缩小、
 	// 不会放大，细窄的竖列容易漏检/漏字（实测 539×730 会丢掉最左一列）。这里先把长边补到
 	// 960 再送，一次就够用；整屏大图不缩放。
-	// 只对**竖长/方图**补：这个问题来自竖排整列，横向小窗（如 800×600）放大既没必要也变慢。
+	// 横向单行的小选区也先放大：例如 46px 高的数字标签直接进检测器可能整行漏掉。
 
 	// 收尾：把「引擎不可用」这个信号一并带出去（与「跑通了但没认出字」区分开）
 	auto finishWith = [&](std::vector<RawLine> lines) {
@@ -707,7 +709,7 @@ OcrResult LwPpOcrEngine::recognize(int w, int h, const BYTE* bgra)
 
 	std::vector<BYTE> scaled;
 	const int longSide = (std::max)(w, h);
-	if (longSide < 960 && h >= w) {
+	if (longSide < 960 && (h >= w || h <= 64)) {
 		const float f = (std::min)(960.f / (float)longSide, 3.f);
 		const int nw = (int)std::lround((float)w * f);
 		const int nh = (int)std::lround((float)h * f);

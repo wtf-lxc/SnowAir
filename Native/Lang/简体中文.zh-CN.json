@@ -474,6 +474,7 @@
     "pinWheelOpacity": "调整透明度",
     "pinAutoOcr": "自动文本识别",
     "pinAutoFit": "自动缩放窗口",
+    "pinDoubleClickClose": "双击关闭贴图",
     "pinDoubleClick": "双击后执行",
     "pinDoubleThumb": "切换缩略图模式",
     "pinDoubleClose": "关闭贴图",

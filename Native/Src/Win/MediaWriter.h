@@ -17,27 +17,19 @@
 #include <vector>
 #include "../compat/CComPtr.h"
 
-// 固定数量的视频帧缓冲。生产者 Acquire 一帧，writer 写完后 Release；
-// 池空时生产者等待，形成有界背压。
+// Bound the producer/writer queue. Media Foundation can keep a sample after
+// WriteSample returns, so each handoff owns independent pixels and timestamps.
 class VideoFramePool
 {
 public:
     bool Init(const UINT32 bufferSize, const int count = 3)
     {
+        if (!bufferSize || count <= 0) return false;
         std::lock_guard<std::mutex> lock(mutex_);
         slots_.clear();
+        slots_.resize(count);
+        bufferSize_ = bufferSize;
         stopped_ = false;
-        for (int i = 0; i < count; ++i)
-        {
-            Slot slot;
-            if (FAILED(MFCreateMemoryBuffer(bufferSize, &slot.buffer)))
-                return false;
-            if (FAILED(MFCreateSample(&slot.sample)))
-                return false;
-            if (FAILED(slot.sample->AddBuffer(slot.buffer)))
-                return false;
-            slots_.push_back(slot);
-        }
         return true;
     }
 
@@ -64,7 +56,12 @@ public:
         {
             if (!slots_[i].inUse)
             {
-                slots_[i].inUse = true;
+                auto& slot = slots_[i];
+                if (FAILED(MFCreateMemoryBuffer(bufferSize_, &slot.buffer))
+                    || FAILED(MFCreateSample(&slot.sample))
+                    || FAILED(slot.sample->AddBuffer(slot.buffer)))
+                    return -1;
+                slot.inUse = true;
                 return (int)i;
             }
         }
@@ -88,7 +85,12 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (index >= 0 && (size_t)index < slots_.size())
-                slots_[index].inUse = false;
+            {
+                auto& slot = slots_[index];
+                slot.sample.Release();
+                slot.buffer.Release();
+                slot.inUse = false;
+            }
         }
         cv_.notify_one();
     }
@@ -113,6 +115,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<Slot> slots_;
+    UINT32 bufferSize_ = 0;
     bool stopped_ = false;
 };
 
@@ -150,6 +153,12 @@ public:
     bool WriteVideo(IMFSample* sample, const int slot, const size_t bytes)
     {
         return Enqueue(true, sample, slot, bytes);
+    }
+
+    bool CanQueueAudio(size_t bytes)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return queue_.size() + 1 < kMaxPackets && queuedBytes_ + bytes <= kMaxBytes;
     }
 
     bool WriteAudio(IMFSample* sample, const size_t bytes)

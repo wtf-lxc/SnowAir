@@ -184,6 +184,7 @@
         "pinWheelOpacity": "Настройка прозрачности",
         "pinAutoOcr": "Авто OCR при закреплении",
         "pinAutoFit": "Авто подгон размера окна",
+        "pinDoubleClickClose": "Закрывать по двойному щелчку",
         "pinDoubleClick": "Действие по двойному клику",
         "pinDoubleThumb": "Переключить режим миниатюр",
         "pinDoubleClose": "Закрыть закреплённое",

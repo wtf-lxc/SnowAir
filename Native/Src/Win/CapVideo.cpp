@@ -6,6 +6,7 @@
 #include "LensSceneTap.h"
 #include "CutMask.h"
 #include "../Tool/ToolVideo.h"
+#include "../Tool/ToolCap.h"
 #include "../App.h"
 #include "../Setting.h"
 #include "../Lang.h"
@@ -17,6 +18,7 @@ using namespace Microsoft::WRL;
 #include "VideoMp4.hpp"
 #include "VideoGif.hpp"
 #include <algorithm>
+#include <fstream>
 #include <vector>
 #include <mftransform.h>   // MFTEnumEx：探测本机有没有 H.265 编码器
 
@@ -259,8 +261,15 @@ void CapVideo::syncClickOverlay()
 		mfx.trail = false;   // 已经淡出：不必让采集线程白建一张效果层
 	}
 	if (mp4Param) {
+		// The encoder samples the cursor and its trail at the same instant.
+		auto captureFx = mfx;
+		captureFx.trail = trailMode == Setting::kMouseTrailLine
+			&& !(win->toolCap && win->toolCap->curId == L"laser");
+		captureFx.trailData = {};
+		captureFx.trailData.width = WinCap::mouseTrailWidth * frame.dpi;
+		captureFx.trailData.lifeMs = 240;
 		std::lock_guard<std::mutex> lock(mp4Param->mouseFxMutex);
-		mp4Param->mouseFx = mfx;
+		mp4Param->mouseFx = std::move(captureFx);
 	}
 	if (gifParam) {
 		std::lock_guard<std::mutex> lock(gifParam->mouseFxMutex);
@@ -468,7 +477,7 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
     mp4Param->vbrq = kQuality[speed];
     mp4Param->vbrm = 2;                                  // 质量模式：给不支持恒定 QP 的编码器兜底
     mp4Param->QP = kQP[speed];                           // 恒定 QP（MinQP==MaxQP），画质的主旋钮
-    mp4Param->Qu = 100;                                  // CODECAPI_AVEncCommonQualityVsSpeed：0=低画质/快，100=高画质/慢
+    mp4Param->Qu = mp4Param->fps >= 60 ? 33 : 66;                                  // CODECAPI_AVEncCommonQualityVsSpeed：0=低画质/快，100=高画质/慢
     mp4Param->HwTransforms = st->getHwAccel();
     mp4Param->MustEnd = false;
     // 麦克风：设置为「关闭」时，无视工具条上的麦克风开关
@@ -553,6 +562,17 @@ void CapVideo::startMp4(bool useSpeaker, bool useMic)
         } while (false);
         // Finalize 失败时，即使已写入部分帧，输出文件也不完整。将结果回传给 stop()，
         // 避免保存流程使用无效文件。
+        if (mp4Param->framesWritten && !mp4Param->UserAbort) {
+            try {
+                const auto path = RecordingNotice::logPath();
+                std::filesystem::create_directories(path.parent_path());
+                std::ofstream log(path, std::ios::app);
+                log << "MP4 0.1.32.15 " << (gdiOnly ? "GDI" : "DXGI")
+                    << " fps=" << mp4Param->fps << " submitted=" << mp4Param->framesWritten
+                    << " missedTicks=" << mp4Param->missedTicks << " busyTicks=" << mp4Param->busyTicks
+                    << " maxSubmitGapMs=" << mp4Param->maxFrameGap / 10000 << '\n';
+            } catch (...) {} // Optional diagnostics must not affect the saved file.
+        }
         mp4Param->Failed = (code != 0);
         // 用户主动取消（✕ / Esc / 退出）：这段录制本来就要丢弃，收尾失败（例如一帧都没写，
         // Finalize 会失败）不必再弹「录屏失败」—— 取消后弹报错既没用又吓人。
@@ -707,7 +727,7 @@ std::wstring CapVideo::stop(bool hideHost, bool userAbort)
                     + L"\n录制尺寸：" + std::to_wstring(gifParam->outW) + L" × " + std::to_wstring(gifParam->outH)
                     + L"\n目标帧率：" + std::to_wstring(gifParam->fps)
                     + L"\n临时文件：" + filePath
-                    + L"\n\n版本：0.1.32.10";
+                    + L"\n\n版本：0.1.32.15";
                 recordError_ = message;
             }
             DeleteFile(filePath.c_str());

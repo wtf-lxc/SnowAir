@@ -1150,9 +1150,8 @@ void WinSettingFeatures::buildBasic(Ling::Node* p)
 			[](int i, const std::wstring&) { Setting::get()->setPinWheelAction(i); }, true);
 		SettingUi::toggleRow(g, Lang::get(L"setting.pinAutoFit"), s->getPinAutoFit(),
 			[](bool on) { Setting::get()->setPinAutoFit(on); }, true);
-		SettingUi::selectRow(g, Lang::get(L"setting.pinDoubleClick"),
-			{ Lang::get(L"setting.pinDoubleThumb"), Lang::get(L"setting.pinDoubleClose") }, s->getPinDoubleClickAction(),
-			[](int i, const std::wstring&) { Setting::get()->setPinDoubleClickAction(i); }, true);
+		SettingUi::toggleRow(g, Lang::get(L"setting.pinDoubleClickClose"), s->getPinDoubleClickAction() == 1,
+			[](bool on) { Setting::get()->setPinDoubleClickAction(on ? 1 : 0); }, true);
 		SettingUi::grid2Cells(g);
 	}
 

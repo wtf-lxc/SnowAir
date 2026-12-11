@@ -216,6 +216,7 @@
     "pinWheelOpacity": "調整透明度",
     "pinAutoOcr": "自動文字辨識",
     "pinAutoFit": "自動縮放視窗",
+    "pinDoubleClickClose": "雙擊關閉貼圖",
     "pinDoubleClick": "雙擊後執行",
     "pinDoubleThumb": "切換縮圖模式",
     "pinDoubleClose": "關閉貼圖",

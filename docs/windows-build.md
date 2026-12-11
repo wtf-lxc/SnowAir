@@ -14,7 +14,7 @@ cmake --build Native/build --parallel 4
 ctest --test-dir Native/build --output-on-failure
 ```
 
-输出：`Native/build/SnowAir-Compat-0.1.32.10.exe`。程序静态链接 CRT，按需插件不内置。原 `.slnx/.vcxproj` 仍引用上游的私有依赖布局，不是本兼容构建入口。
+输出：`Native/build/SnowAir-Compat-0.1.32.15.exe`。程序静态链接 CRT，按需插件不内置。原 `.slnx/.vcxproj` 仍引用上游的私有依赖布局，不是本兼容构建入口。
 
 ## 依赖来源
 
@@ -42,7 +42,7 @@ ctest --test-dir Native/build --output-on-failure
 
 ```powershell
 $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
-& .\Native\build\SnowAir-Compat-0.1.32.10.exe
+& .\Native\build\SnowAir-Compat-0.1.32.15.exe
 ```
 
 此环境变量将配置、本机历史和缓存隔离到指定目录。它不会隔离全局热键或单实例标识；测试前应正常退出其他 SnowAir 实例。
@@ -53,7 +53,7 @@ $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
 
 ```powershell
 $env:SNOWAIR_DATA_DIR = 'C:\SnowAir-TestData'
-& .\Native\build\SnowAir-Compat-0.1.32.10.exe --auto-quit=true --enter=settings --verify-workflow=record
+& .\Native\build\SnowAir-Compat-0.1.32.15.exe --auto-quit=true --enter=settings --verify-workflow=record
 ```
 
 该测试短暂显示设置窗口和纯色测试画面，调用真实录制及完成复制代码，**会覆盖系统剪贴板并写入录制文件**，结果写到测试目录 `workflow.log`。只检查程序链路，不代表聊天软件粘贴验收通过。最近一次运行的多帧断言失败，详见 [测试状态](windows-testing.md)。可用 `-DBUILD_TESTING=OFF` 构建不含诊断入口的程序。

@@ -4,6 +4,7 @@
 #include "Util.h"
 #include "Win/WinSetting.h"
 #include "Win/WinCap.h"
+#include "Win/WinPin.h"
 #include "Win/CapVideo.h"
 #include "Tool/ToolVideo.h"
 #include "Tool/ToolCap.h"
@@ -18,6 +19,7 @@
 #include "RecordingNotice.h"
 #include <fstream>
 #include <wincodec.h>
+#include <dwmapi.h>
 
 // Opt-in interactive regression, never run by ordinary CTest: it briefly shows
 // a synthetic recording surface and replaces the clipboard. Use an isolated
@@ -136,6 +138,161 @@ void inspectClipboard() {
     log("frames="+std::to_string(frames)+" hr="+std::to_string(hr));
     log(SUCCEEDED(hr)&&frames>1 ? "PASS animated file readable" : "FAIL animation decode");
 }
+// Sample a white pin over our own solid-color window after DWM has composited it.
+void checkPinHoverOpacity(WinPin* pin) {
+    RECT r{};
+    GetWindowRect(pin->hwnd, &r);
+    HWND backdrop = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        L"STATIC", L"", WS_POPUP | SS_BLACKRECT, r.left, r.top, r.right - r.left, r.bottom - r.top,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!backdrop) { log("FAIL opacity backdrop"); return; }
+    SetWindowPos(backdrop, pin->hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    UpdateWindow(backdrop);
+    auto brightness = [&]() {
+        pin->refresh();
+        UpdateWindow(pin->hwnd);
+        // Let the compositor submit this surface while the test timer owns the UI thread.
+        for (int i = 0; i < 12; ++i) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, WM_USER, 0xffff, PM_REMOVE)) DispatchMessageW(&msg);
+            DwmFlush();
+        }
+        HDC screen = GetDC(nullptr);
+        COLORREF pixel = GetPixel(screen, r.left + 120, r.top + 80);
+        ReleaseDC(nullptr, screen);
+        return pixel == CLR_INVALID ? -1 : int(GetRValue(pixel));
+    };
+    pin->hide();
+    const int background = brightness();
+    pin->show();
+    pin->setOpacityPercent(100);
+    const int opaque = brightness();
+    log("background/opaque reference=" + std::to_string(background) + "/" + std::to_string(opaque));
+    for (int percent : {25, 50}) {
+        pin->setOpacityPercent(percent);
+        SendMessageW(pin->hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(120, 80));
+        const int hovered = brightness();
+        SendMessageW(pin->hwnd, WM_MOUSELEAVE, 0, 0);
+        const int outside = brightness();
+        const int expected = background + ((opaque - background) * percent + 50) / 100;
+        bool ok = background >= 0 && opaque - background > 60 && std::abs(hovered - expected) <= 4 && std::abs(outside - expected) <= 4;
+        log(std::string(ok ? "PASS " : "FAIL ") + "composited pin at " + std::to_string(percent)
+            + "% inside/outside=" + std::to_string(hovered) + "/" + std::to_string(outside));
+    }
+    pin->setOpacityPercent(100);
+    DestroyWindow(backdrop);
+}
+void checkPinWheel(WinPin* pin) {
+    POINT point{32, 32};
+    auto wheel = [&](short delta, bool ctrl = false) {
+        POINT screen = point;
+        ClientToScreen(pin->hwnd, &screen);
+        SendMessageW(pin->hwnd, WM_MOUSEWHEEL, MAKEWPARAM(ctrl ? MK_CONTROL : 0, delta), MAKELPARAM(screen.x, screen.y));
+    };
+    BYTE savedKeys[256]{}, keyState[256]{};
+    GetKeyboardState(savedKeys);
+    memcpy(keyState, savedKeys, sizeof(keyState));
+    keyState[VK_CONTROL] = 0x80;
+    SetKeyboardState(keyState); // Current test thread only.
+    pin->setOpacityPercent(100);
+    const float originalScale = pin->scale;
+    wheel(-120, true);
+    bool opacityOk = pin->getOpacityPercent() == 95;
+    for (int i = 0; i < 120; ++i) wheel(-1, true);
+    opacityOk &= pin->getOpacityPercent() == 90;
+    wheel(120, true);
+    opacityOk &= pin->getOpacityPercent() == 95;
+    wheel(-2400, true);
+    opacityOk &= pin->getOpacityPercent() == 10;
+    wheel(2400, true);
+    opacityOk &= pin->getOpacityPercent() == 100 && pin->scale == originalScale;
+    log(opacityOk ? "PASS Ctrl wheel opacity, fractional deltas and limits" : "FAIL Ctrl wheel opacity");
+    keyState[VK_CONTROL] = 0;
+    SetKeyboardState(keyState);
+    for (int action : {0, 1}) {
+        Setting::get()->setPinWheelAction(action);
+        auto originalSize = [&]() {
+            RECT rect{};
+            GetClientRect(pin->hwnd, &rect);
+            return pin->scale == 1.f && rect.right == 600 && rect.bottom == 300;
+        };
+        wheel(-60);
+        bool zoomOk = pin->scale < 1.f;
+        wheel(120);
+        zoomOk &= originalSize();
+        wheel(60);
+        zoomOk &= pin->scale > 1.f;
+        wheel(-120);
+        zoomOk &= originalSize();
+        wheel(-120);
+        zoomOk &= pin->scale < 1.f;
+        wheel(120);
+        zoomOk &= originalSize();
+        log(std::string(zoomOk ? "PASS " : "FAIL ") + "original pixel size from both directions, zoom mode " + std::to_string(action));
+    }
+    Setting::get()->setPinWheelAction(0);
+    SetKeyboardState(savedKeys);
+}
+void checkPinInteraction() {
+    Setting::get()->setPinWheelAction(0);
+    Setting::get()->setPinAutoOcr(false);
+    std::vector<BYTE> pixels(600 * 300 * 4, 255);
+    auto* pin = WinPin::initFromData(100, 100, 600, 300, pixels);
+    if (!pin) { log("FAIL create pin"); return; }
+    const HWND window = pin->hwnd;
+    checkPinHoverOpacity(pin);
+    checkPinWheel(pin);
+    const LONG center = std::lround(26 * pin->dpi);
+    const LONG width = std::lround(pin->w);
+    bool dragOk = true;
+    for (LONG x : {center, width - center - LONG(std::lround(40 * pin->dpi)), width - center}) {
+        SendMessageW(window, WM_MOUSEMOVE, 0, MAKELPARAM(x, center));
+        SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, center));
+        dragOk &= GetCapture() == window;
+        SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + 15, center));
+        SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(x, center));
+        dragOk &= IsWindow(window) && !pin->isEditing();
+    }
+    log(dragOk ? "PASS drag at former hover icons" : "FAIL former icons intercept input");
+    for (int percent : {20, 10, 8}) {
+        const float steps = std::log((percent / 100.f) / pin->scale) / std::log(1.1f);
+        pin->onMouseWheel(POINT{0, 0}, steps * 60.f * pin->dpi);
+        RECT client{};
+        GetClientRect(window, &client);
+        bool ok = client.right == 6 * percent && client.bottom == 3 * percent;
+        for (LONG y : {0L, client.bottom / 2, client.bottom - 1}) {
+            for (LONG x : {0L, client.right / 2, client.right - 1}) {
+                POINT pt{x, y};
+                ClientToScreen(window, &pt);
+                ok &= SendMessageW(window, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) == HTCLIENT;
+                RECT before{}, after{};
+                GetWindowRect(window, &before);
+                SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
+                ok &= GetCapture() == window;
+                SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(x + 17, y + 9));
+                SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(x, y));
+                GetWindowRect(window, &after);
+                OffsetRect(&before, 17, 9);
+                ok &= EqualRect(&before, &after) && GetCapture() != window;
+            }
+        }
+        log(std::string(ok ? "PASS " : "FAIL ") + "nine pin drag origins at " + std::to_string(percent) + "%");
+    }
+    auto doubleClick = [window]() {
+        for (int i = 0; i < 2; ++i) {
+            SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+            if (IsWindow(window)) SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+        }
+    };
+    Setting::get()->setPinDoubleClickAction(0);
+    doubleClick();
+    RECT thumb{};
+    GetClientRect(window, &thumb);
+    log(IsWindow(window) && thumb.right == thumb.bottom ? "PASS double-click enters thumbnail" : "FAIL thumbnail");
+    Setting::get()->setPinDoubleClickAction(1);
+    doubleClick();
+    log(!IsWindow(window) ? "PASS double-click closes pin" : "FAIL close pin");
+}
 void finish() {
     KillTimer(nullptr,timer);
     if(pattern) { DestroyWindow(pattern); pattern=nullptr; }
@@ -177,6 +334,9 @@ void CALLBACK tick(HWND,UINT,UINT_PTR,DWORD) {
                 found=true; break;
             }
             if(!found) return;
+            if (app->args[L"--verify-workflow"] == L"pin-interaction") {
+                checkPinInteraction(); finish(); return;
+            }
             WinSetting::dispose();
             if (failureWorkflow()) {
                 // Keep pumping after WinCap closes so queued cleanup/notification is tested.

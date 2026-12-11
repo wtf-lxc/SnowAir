@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
+#include <span>
 #include <vector>
 #include "CursorImage.h"
 
@@ -146,7 +147,7 @@ namespace CursorDraw
 
 	// 把光标按 zoom 叠到一帧上（镜头之后调用，保证 1:1 且只出现一份）。
 	// origin 是帧左上角的桌面坐标；bottomUp 表示帧的行序。
-	inline void blend(std::vector<BYTE>& dst, int w, int h, int originX, int originY,
+	inline void blend(std::span<BYTE> dst, int w, int h, int originX, int originY,
 		bool bottomUp, POINT screenPos, const Snapshot& s, float zoom)
 	{
 		if (!s.valid || w <= 0 || h <= 0 || s.w <= 0 || s.h <= 0) return;

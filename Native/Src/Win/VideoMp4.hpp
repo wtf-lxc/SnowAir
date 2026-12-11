@@ -15,6 +15,7 @@
 #include <functional>
 #include "../compat/CComPtr.h"
 #include "RecorderClock.h"
+#include "PcmTimeline.h"
 #include "MediaWriter.h"
 #include "ScreenCapture.h"   // 竖屏旋转映射（与截图共用同一份实现）
 #include "MagnifierDraw.h"
@@ -149,215 +150,6 @@ inline float querySdrWhiteNits(HMONITOR mon)
     return 80.f;
 }
 
-class AHANDLE
-{
-private:
-    HANDLE hX = INVALID_HANDLE_VALUE;
-
-public:
-
-    AHANDLE()
-    {
-        hX = INVALID_HANDLE_VALUE;
-    }
-    ~AHANDLE()
-    {
-        Close();
-    }
-    AHANDLE(const AHANDLE& h)
-    {
-        DuplicateHandle(GetCurrentProcess(), h.hX, GetCurrentProcess(), &hX, 0, 0, DUPLICATE_SAME_ACCESS);
-    }
-    AHANDLE(AHANDLE&& h)
-    {
-        hX = h.hX;
-        h.hX = INVALID_HANDLE_VALUE;
-    }
-    AHANDLE(HANDLE hY)
-    {
-        hX = hY;
-    }
-    AHANDLE& operator =(const AHANDLE& h)
-    {
-        Close();
-        DuplicateHandle(GetCurrentProcess(), h.hX, GetCurrentProcess(), &hX, 0, 0, DUPLICATE_SAME_ACCESS);
-        return *this;
-    }
-    AHANDLE& operator =(AHANDLE&& h)
-    {
-        Close();
-        hX = h.hX;
-        h.hX = INVALID_HANDLE_VALUE;
-        return *this;
-    }
-
-    void Close()
-    {
-        if (hX != INVALID_HANDLE_VALUE)
-            CloseHandle(hX);
-        hX = INVALID_HANDLE_VALUE;
-    }
-
-    operator bool() const
-    {
-        if (hX == INVALID_HANDLE_VALUE)
-            return false;
-        return true;
-    }
-    operator HANDLE() const
-    {
-        return hX;
-    }
-
-
-};
-struct REBUFFERLOCK
-{
-    std::recursive_mutex* mm;
-    REBUFFERLOCK(std::recursive_mutex& m)
-    {
-        mm = &m;
-        m.lock();
-    }
-    ~REBUFFERLOCK()
-    {
-        mm->unlock();
-    }
-};
-template <typename T = float>
-class MIXBUFFER
-{
-    T* m = 0;
-    unsigned int count = 0;
-public:
-
-    MIXBUFFER(T* f = 0)
-    {
-        Set(f);
-    }
-    void Set(T* f)
-    {
-        m = f;
-    }
-    void Reset(unsigned long long samples)
-    {
-        if (m)
-            memset(m, 0, (size_t)(samples * sizeof(T)));
-        count = 0;
-    }
-    void Put(T* data, unsigned long long samples, bool ForceIfEmpty = false, float VOut = 1.0f)
-    {
-        if (!m)
-            return;
-        if (!samples)
-            return;
-
-        // 空指针或空长度都直接忽略
-        if (ForceIfEmpty == false && data)
-        {
-            bool Silence = true;
-            for (unsigned long long ismp = 0; ismp < samples; ismp++)
-            {
-                if (data[ismp] > 0.001f || data[ismp] < -0.001f)
-                {
-                    Silence = false;
-                    break;
-                }
-            }
-            if (Silence)
-                return;
-        }
-        if (ForceIfEmpty == false && !data)
-            return;
-
-        if (data)
-        {
-            if (count == 0 && VOut >= 0.99f && VOut <= 1.01f)
-                memcpy(m, data, (size_t)(samples * sizeof(T)));
-            else
-            {
-                for (unsigned long long s = 0; s < samples; s++)
-                {
-                    m[s] += data[s] * VOut;
-                }
-            }
-        }
-        else
-        {
-            if (count == 0)
-                memset(m, 0, (size_t)(samples * sizeof(T)));
-            else
-            {
-            }
-        }
-        count++;
-    }
-    T* Fin(unsigned long long samples)
-    {
-        if (count <= 1 || !m)
-        {
-            count = 0;
-            return m;
-        }
-
-        for (unsigned long long s = 0; s < samples; s++)
-            m[s] /= (float)count;
-        count = 0;
-        return m;
-    }
-
-};
-struct REBUFFER
-{
-    std::recursive_mutex m;
-    std::vector<char> d;
-    AHANDLE Has = CreateEvent(0, TRUE, 0, 0);
-
-    size_t PushX(const char* dd, size_t sz)
-    {
-        REBUFFERLOCK l(m);
-        auto s = d.size();
-        d.resize(s + sz);
-        if (dd)
-            memcpy(d.data() + s, dd, sz);
-        else
-            memset(d.data() + s, 0, sz);
-
-        SetEvent(Has);
-        return s + sz;
-    }
-
-    size_t Av()
-    {
-        REBUFFERLOCK l(m);
-        return d.size();
-    }
-
-    size_t PopX(char* trg, size_t sz, DWORD wi = 0, bool NR = false)
-    {
-        if (wi)
-            WaitForSingleObject(Has, wi);
-        REBUFFERLOCK l(m);
-        if (sz >= d.size())
-            sz = d.size();
-        if (sz == 0)
-            return 0;
-        if (trg)
-            memcpy(trg, d.data(), sz);
-        if (NR == false)
-            d.erase(d.begin(), d.begin() + sz);
-        if (d.size() == 0)
-            ResetEvent(Has);
-        return sz;
-    }
-
-
-    void Clear()
-    {
-        REBUFFERLOCK l(m);
-        d.clear();
-    }
-};
 class CAPTURE
 {
 public:
@@ -720,12 +512,23 @@ public:
 
         // 帧保持干净：光标和镜头统一在采集出口按桌面坐标 CPU 合成，
         // 这样 SDR / HDR / 竖屏 / GDI 兜底只有一套绘制顺序（镜头 → 光标 → 单击层）。
-        context->CopyResource(lDestImage, lAcquiredDesktopImage);
+        RECT lensRegion{};
+        if (rcx && !IsRotated() && (!lensTap || !lensTap->wanted(lensRegion))
+            && rcx->left >= 0 && rcx->top >= 0 && rcx->right <= surfaceW && rcx->bottom <= surfaceH)
+        {
+            D3D11_BOX crop{ (UINT)rcx->left, (UINT)rcx->top, 0,
+                (UINT)rcx->right, (UINT)rcx->bottom, 1 };
+            context->CopySubresourceRegion(lDestImage, 0, crop.left, crop.top, 0,
+                lAcquiredDesktopImage, 0, &crop);
+            lensTap = nullptr; // Only the crop is current in the staging texture.
+        }
+        else
+            context->CopyResource(lDestImage, lAcquiredDesktopImage);
 
         // 从暂存纹理映射到内存，按裁剪区拷成紧凑位图
         D3D11_MAPPED_SUBRESOURCE resource;
         UINT subresource = D3D11CalcSubresource(0, 0, 0);
-        hr = context->Map(lDestImage, subresource, D3D11_MAP_READ_WRITE, 0, &resource);
+        hr = context->Map(lDestImage, subresource, D3D11_MAP_READ, 0, &resource);
         if (FAILED(hr))
             return 0;
 
@@ -795,8 +598,14 @@ public:
         return 1;
     }
 
+    bool hasDupPixels = false;
+    bool separatePointer = false;
+    RECT pixelCrop{};
+
     bool Prepare(UINT Output = 0)
     {
+        hasDupPixels = false;
+        separatePointer = false;
         // 从已建好的 D3D 设备反查它所属的 DXGI 设备与适配器
         CComPtr<IDXGIDevice> lDxgiDevice;
         lDxgiDevice = device;
@@ -909,7 +718,7 @@ public:
         desc.ArraySize = 1;
         desc.BindFlags = 0;
         desc.MiscFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.SampleDesc.Count = 1;
         desc.SampleDesc.Quality = 0;
@@ -1025,6 +834,7 @@ struct DESKTOPCAPTUREPARAMS
     // 真正 WriteSample 成功的视频帧数。一帧都没写就不是有效视频，函数末尾据此报错 ——
     // 循环里所有失败都是 break，跟"用户点停止"走同一个出口，光看返回值分不出这两种情况
     unsigned long long framesWritten = 0;
+    unsigned long long missedTicks = 0, busyTicks = 0, maxFrameGap = 0, lastVideoPts = 0;
     // 采集线程的最终结果。Finalize 失败时即使 framesWritten > 0，文件仍不完整；
     // stop() 据此不返回该文件。
     bool Failed = false;
@@ -1323,7 +1133,7 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     HRESULT hr = S_OK;
     // 每次尝试都从零计帧：换适配器 / 换编码器 / 换 GDI 兜底时重来一遍，
     // 上一次尝试写进去的帧数不能带到这一次（否则"一帧没写成"的判断会失灵）
-    dp.framesWritten = 0;
+    dp.framesWritten = dp.missedTicks = dp.busyTicks = dp.maxFrameGap = dp.lastVideoPts = 0;
     struct AUDIOIN
     {
     private:
@@ -1340,23 +1150,15 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
         // 所以这里只有一种样本格式，混音端不必再按位深/声道分叉。
         WAVEFORMATEX wfx = {};
 
-        std::vector<float> tempf;
-        std::vector<std::shared_ptr<REBUFFER>> buffer;
-        HANDLE hEv = 0;
-        // 最近一个 WASAPI 包结束位置的 QPC（100ns）。主循环用它给音频块定 PTS，
-        // 而不是用“当前墙钟”。0 表示这个包没有可用的设备时间戳。
-        std::atomic<UINT64> lastQpc{ 0 };
-
-
+        RecordingAudio::Endpoint pcm;
+        std::shared_ptr<RecorderClock> sessionClock;
+        HANDLE hEv = nullptr;
 
         // 由采集线程与音频线程共享。使用原子类型避免停止标志的数据竞争，
         // 并确保循环每次迭代重新读取。
         std::atomic<bool> Capturing{ true };
         std::atomic<bool> CapturingFin1{ false };
         std::atomic<bool> CapturingFin2{ false };
-        std::shared_ptr<REBUFFER> AudioDataX;
-        std::vector<char> PopBuffer;
-
         ~AUDIOIN()
         {
             // 线程通过 shared_ptr 持有本对象，可能晚于 ains 释放，因此句柄由对象析构时关闭。
@@ -1366,14 +1168,6 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 CloseHandle(hEv);
                 hEv = 0;
             }
-        }
-
-        size_t AvFrames()
-        {
-            auto avs = AudioDataX->Av();
-            avs /= wfx.nChannels;
-            avs /= (wfx.wBitsPerSample / 8);
-            return avs;
         }
 
         void PlaySilence(REFERENCE_TIME rt)
@@ -1433,24 +1227,17 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 auto hr = cap->GetBuffer(&pData, &framesAvailable, &flags, &up, &uq);
                 if (FAILED(hr))
                     break;
-                if (framesAvailable == 0)
+                if (framesAvailable == 0) {
+                    if (!hEv) Sleep(2); // Older loopback endpoints have no event handle.
                     continue;
-
-                auto ThisAudioBytes = framesAvailable * wfx.nChannels * wfx.wBitsPerSample/8 ;
-
-                if (uq != 0 && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
-                    && wfx.nSamplesPerSec != 0)
-                {
-                    const UINT64 endQpc = uq +
-                        (UINT64)framesAvailable * 10000000ull / wfx.nSamplesPerSec;
-                    lastQpc.store(endQpc, std::memory_order_relaxed);
-                }
-                else
-                {
-                    lastQpc.store(0, std::memory_order_relaxed);
                 }
 
-                AudioDataX->PushX((const char*)pData, ThisAudioBytes);
+                int64_t pts = (uq && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR))
+                    ? sessionClock->ToPts100ns(static_cast<int64_t>(uq))
+                    : sessionClock->NowPts() - RecordingAudio::ptsAt(framesAvailable, wfx.nSamplesPerSec);
+                if (pts >= 0 && !(flags & AUDCLNT_BUFFERFLAGS_SILENT))
+                    pcm.push(RecordingAudio::frameAt(pts, wfx.nSamplesPerSec),
+                        reinterpret_cast<const int16_t*>(pData), framesAvailable, wfx.nChannels, wfx.nSamplesPerSec);
                 cap->ReleaseBuffer(framesAvailable);
             }
 #ifdef _WIN32
@@ -1663,13 +1450,13 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     wfx.nBlockAlign = wfx.nChannels * wfx.wBitsPerSample / 8;
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
 
-    std::vector<HANDLE> AudioEvents;
+    auto sessionClock = std::make_shared<RecorderClock>();
     if (deviceEnumerator && dp.HasAudio)
     {
         for (auto& src : dp.AudioFrom)
         {
             std::shared_ptr<AUDIOIN> ain = std::make_shared<AUDIOIN>();
-            ain->AudioDataX = std::make_shared<REBUFFER>();
+            ain->sessionClock = sessionClock;
 
             CComPtr<IMMDevice> d;
             deviceEnumerator->GetDevice(src.id.c_str(), &d);
@@ -1695,7 +1482,7 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
             if (!src.loopback)
             {
                 ain->hEv = CreateEvent(0, 0, 0, 0);
-                ain->ac->SetEventHandle(ain->hEv);
+                if (!ain->hEv || FAILED(ain->ac->SetEventHandle(ain->hEv))) continue;
             }
             else
             {
@@ -1723,9 +1510,6 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 if (FAILED(hr))
                     continue;
             }
-            // 仅在端点初始化成功后登记事件。若提前登记，初始化失败的端点不会置位事件，
-            // 采集循环会在 WaitForMultipleObjects 中永久阻塞。
-            AudioEvents.push_back(ain->AudioDataX->Has);
             ains.push_back(ain);
             if (ain->ren)
                 std::thread([ain, rt]() { ain->PlaySilence(rt); }).detach();
@@ -1954,22 +1738,39 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     CComPtr<IMFMediaBuffer> pVideoBuffer = NULL;
 
     // 会话时间轴：视频采集、音频包、暂停恢复都走同一个 QPC 时钟。
-    RecorderClock clock;
+    RecorderClock& clock = *sessionClock;
     clock.Start();
-    // 音频最小时间单位：10ms 一块。不足一块补静音；多块在同一轮全部消费。
-    const size_t audioBlockFrames = (dp.SR > 0)
-        ? (std::max)(size_t{ 1 }, (size_t)dp.SR / 100)
-        : size_t{ 1 };
-    struct AudioBlock
-    {
-        std::vector<char> data;
-        UINT64 endQpc = 0;   // 0 = 没有设备时间戳，写 sample 时用当前会话时钟
-        unsigned long long dur = 0;
-        bool synthetic = false;
+    int64_t mediaOriginPts = -1;
+    int64_t audioFrames = 0;
+    std::vector<int32_t> mixedPcm;
+    auto flushAudio = [&](int64_t endPts, bool finish = false) {
+        if (!dp.HasAudio || dp.Framer || mediaOriginPts < 0) return true;
+        const int64_t origin = RecordingAudio::frameAt(mediaOriginPts, dp.SR);
+        const int64_t target = RecordingAudio::frameAt((std::max)(int64_t{0}, endPts), dp.SR);
+        while (audioFrames < target) {
+            const int64_t count = (std::min)(target - audioFrames, int64_t(dp.SR / 10));
+            const DWORD bytes = DWORD(count * dp.NCH * sizeof(int16_t));
+            if (!finish && !mediaWriter.CanQueueAudio(bytes)) break; // Keep the producer available for video.
+            mixedPcm.assign(size_t(count) * dp.NCH, 0);
+            for (auto& ain : ains) ain->pcm.mix(origin + audioFrames, size_t(count), dp.NCH, mixedPcm);
+            CComPtr<IMFMediaBuffer> buffer;
+            CComPtr<IMFSample> sample;
+            BYTE* pixels = nullptr;
+            if (FAILED(MFCreateMemoryBuffer(bytes, &buffer)) || FAILED(MFCreateSample(&sample))
+                || FAILED(buffer->Lock(&pixels, nullptr, nullptr))) return false;
+            auto* pcm = reinterpret_cast<int16_t*>(pixels);
+            for (size_t i = 0; i < mixedPcm.size(); ++i)
+                pcm[i] = static_cast<int16_t>(std::clamp(mixedPcm[i], -32768, 32767));
+            const auto pts = RecordingAudio::ptsAt(audioFrames, dp.SR);
+            const auto duration = RecordingAudio::ptsAt(audioFrames + count, dp.SR) - pts;
+            if (FAILED(buffer->Unlock()) || FAILED(buffer->SetCurrentLength(bytes))
+                || FAILED(sample->AddBuffer(buffer)) || FAILED(sample->SetSampleTime(pts))
+                || FAILED(sample->SetSampleDuration(duration)) || !mediaWriter.WriteAudio(sample, bytes))
+                return false;
+            audioFrames += count;
+        }
+        return !mediaWriter.Failed();
     };
-    std::vector<AudioBlock> audioBlocks;
-    int64_t mediaOriginPts = -1;   // 第一帧视频的会话 PTS，音频/视频都从这里开始算 0
-    unsigned long long rtA = 0;
     unsigned long long rtV = 0;
     std::chrono::system_clock::time_point last_frame_time_point;
     bool isFirstFrame = true;
@@ -1981,20 +1782,12 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     int64_t nextTickPts = -1;      // 下一个视频槽位的会话 PTS（100ns）；-1 = 还没对齐
     TimerResolutionGuard timerGuard;
 
-    std::vector<std::vector<float>> v(dp.NCH);
-    std::vector<MIXBUFFER<float>> mixv(dp.NCH);
+    LaserStroke::Trail captureTrail;
     CursorDraw::Tracker cursorTracker;   // 形状不变时不重复解析光标位图
     // 暂停期间不采帧；恢复后重新对齐节拍，不能把暂停时长算进视频时间轴。
     bool wasPaused = false;
     bool resumeFrame = false;
-    // 停用音频端点：置停止位并唤醒音频线程，后续只编码视频
-    auto stopAudio = [&]() {
-        for (auto& a : ains)
-        {
-            a->Capturing.store(false, std::memory_order_relaxed);
-            if (a->hEv) SetEvent(a->hEv);
-        }
-    };
+    int64_t lastAudioTarget = 0;
     for (;;)
     {
         if (dp.MustEnd)
@@ -2008,6 +1801,7 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
             if (!clock.IsPaused())
                 clock.Pause();
             wasPaused = true;
+            captureTrail = {};
         }
         else
         {
@@ -2051,168 +1845,9 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
         }
 
         unsigned long long ThisDurV = 0;
-        UINT64 audioEndQpc = 0;
-        audioBlocks.clear();
-
-        // 先等音频事件（或等到视频槽位），但这一步只等不排空：
-        // 排空/落盘要等确定这一拍要写视频之后再做，保证写盘顺序是「先视频、后音频」。
-        // MF 的 MP4 sink 在缺视频样本时会把 WriteSample 堵住；音频独走会把队列填满，
-        // 停止录制时采集线程就卡在 Enqueue/join 上（表现为整个软件卡死、托盘无响应）。
-        if (dp.HasAudio && !AudioEvents.empty())
-        {
-            const DWORD wr = WaitForMultipleObjects((DWORD)AudioEvents.size(),
-                AudioEvents.data(), FALSE, tickWaitMs);
-            if (wr == WAIT_FAILED)
-            {
-                // 事件句柄失效才是真的没救，停掉音频端点，视频继续。
-                stopAudio();
-                dp.HasAudio = 0;
-            }
-        }
-        else if (tickWaitMs > 0)
-        {
-            Sleep(tickWaitMs);
-        }
-
-        // 把音频队列排空到 audioBlocks（只混音，不写盘）。
-        auto drainAudio = [&]()
-        {
-            if (!dp.HasAudio)
-                return;
-            size_t totalAvailable = 0;
-            for (auto& ain : ains)
-            {
-                auto frm = ain->AvFrames();
-                if (frm < totalAvailable || totalAvailable == 0)
-                    totalAvailable = frm;
-            }
-
-            // 这一轮音频的“总结束时刻”取所有音源里最早的包尾 QPC。
-            // 用包自带的设备时间戳，而不是主循环此刻的墙钟；编码器卡顿时
-            // 音频 PTS 不会被写盘时间拖走。
-            if (totalAvailable > 0)
-            {
-                for (auto& ain : ains)
-                {
-                    const UINT64 q = ain->lastQpc.load(std::memory_order_relaxed);
-                    if (q != 0 && (audioEndQpc == 0 || q < audioEndQpc))
-                        audioEndQpc = q;
-                }
-            }
-
-            size_t remaining = totalAvailable;
-            while (remaining > 0)
-            {
-                const size_t take = (std::min)(remaining, audioBlockFrames);
-                const size_t pad = audioBlockFrames - take;
-                std::vector<char> blockData(audioBlockFrames * (size_t)dp.NCH * 2, 0);
-
-                // Pop 出来按声道拆成 float；样本统一是 16bit，混音端不再分位深
-                int TotalBuffers = 0;
-                for (auto& ain : ains)
-                {
-                    const size_t ThisAudioBytes = take * dp.NCH * sizeof(short);
-
-                    ain->PopBuffer.resize(ThisAudioBytes);
-                    ain->AudioDataX->PopX(ain->PopBuffer.data(), ThisAudioBytes);
-
-                    const short* s = (const short*)ain->PopBuffer.data();
-                    ain->buffer.resize(dp.NCH);
-                    for (int ch = 0; ch < dp.NCH; ch++)
-                    {
-                        auto& aa = ain->buffer[ch];
-                        if (!aa)
-                            aa = std::make_shared<REBUFFER>();
-                        ain->tempf.resize(take);
-                        for (size_t j = 0; j < take; j++)
-                            ain->tempf[j] = s[j * dp.NCH + ch] / 32768.0f;
-
-                        aa->PushX((const char*)ain->tempf.data(), take * sizeof(float));
-                        TotalBuffers++;
-                    }
-                }
-
-                for (int i = 0; i < dp.NCH; i++)
-                    v[i].resize(take);
-
-                if (TotalBuffers == dp.NCH)
-                {
-                    // 只有一路音源（最常见：系统声音），按声道直接拷贝
-                    int ib = 0;
-                    for (auto& ain : ains)
-                    {
-                        for (auto& b : ain->buffer)
-                        {
-                            if (!take)
-                                continue;
-                            b->PopX((char*)v[ib].data(), take * sizeof(float));
-                            ib++;
-                        }
-                    }
-                }
-                else
-                {
-                    // 麦克风 + 系统声音：各路都摊到每个声道上再合回去
-                    for (int ich = 0; ich < dp.NCH; ich++)
-                    {
-                        mixv[ich].Set(v[ich].data());
-                        mixv[ich].Reset(take);
-                    }
-
-                    for (auto& ain : ains)
-                    {
-                        if (take == 0)
-                            continue;
-                        for (auto& b : ain->buffer)
-                        {
-                            if (!take)
-                                continue;
-                            b->PopX((char*)ain->tempf.data(), take * sizeof(float));
-                            for (int ich = 0; ich < dp.NCH; ich++)
-                                mixv[ich].Put(ain->tempf.data(), take);
-                        }
-                    }
-                    for (int ich = 0; ich < dp.NCH; ich++)
-                        mixv[ich].Fin(take);
-                }
-
-                // 混音结果是 ±1 的 float，这里转回 16bit 样本；pad 部分保持 0。
-                short* ad = (short*)blockData.data();
-                for (size_t i = 0; i < take; i++)
-                {
-                    for (int nch = 0; nch < dp.NCH; nch++)
-                    {
-                        float V = v[nch][i];
-                        short S = (short)(V * 32768.0f);
-                        ad[i * dp.NCH + nch] = S;
-                    }
-                }
-
-                AudioBlock block;
-                block.data = std::move(blockData);
-                block.dur = (unsigned long long)audioBlockFrames * 10000000ull
-                    / (unsigned long long)dp.SR;
-                block.endQpc = audioEndQpc;
-                if (block.endQpc != 0 && dp.SR > 0)
-                {
-                    const size_t after = remaining - take;
-                    if (after > 0)
-                        block.endQpc -= (UINT64)after * 10000000ull / (UINT64)dp.SR;
-                    if (pad > 0)
-                        block.endQpc += (UINT64)pad * 10000000ull / (UINT64)dp.SR;
-                }
-                audioBlocks.push_back(std::move(block));
-                remaining -= take;
-            }
-        };
-
-        if (paused)
-        {
-            // 暂停期间音频不写，但继续排空，避免音频缓冲一直涨。
-            drainAudio();
-            audioBlocks.clear();
-            continue;
-        }
+        if (!dp.HasVideo && !paused) tickWaitMs = 10;
+        if (tickWaitMs) Sleep(tickWaitMs);
+        if (paused) continue;
 
         // 本轮是否到了视频槽位。到点就推进槽位；没到点直接下一轮（音频留在缓冲里）。
         bool tickDue = true;
@@ -2225,114 +1860,18 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
         }
         if (tickDue && dp.HasVideo && !dp.Framer)
         {
-            tickPts = nextTickPts;
-            nextTickPts += frameDur100ns;
-            const int64_t nowPts = clock.NowPts();
-            if (nowPts >= 0 && nextTickPts + frameDur100ns < nowPts)
-                nextTickPts = nowPts;   // 采集/编码落后超过一个槽位：丢掉积压槽位，重新对齐
+            const int64_t late = (std::max)(int64_t{0}, clock.NowPts() - nextTickPts);
+            const int64_t skipped = late / frameDur100ns;
+            dp.missedTicks += skipped;
+            tickPts = nextTickPts + skipped * frameDur100ns;
+            nextTickPts = tickPts + frameDur100ns;
             ThisDurV = (unsigned long long)frameDur100ns;
         }
 
         if (!tickDue)
             continue;
 
-        // 到槽位才排空音频：视频 sample 先入队，音频随后，MP4 交错不会等视频。
-        drainAudio();
-
-        BYTE* pData = NULL;
-        // 音频落盘（静音补齐 + 这一拍排空的样本）；必须在视频 sample 入队之后调用。
-        auto flushAudio = [&]() -> bool
-        {
-            // 还没有任何一帧画面时不要把音频先写进 sink：
-            // MP4 交错器等不到视频样本就会把 WriteSample 堵住。
-            if (cap.buf.empty())
-            {
-                audioBlocks.clear();
-                return true;
-            }
-            // 整轮都没有音频样本时，按这一轮的视频时长补静音块（仍然是 10ms 一块）。
-            if (dp.HasAudio && audioBlocks.empty() && ThisDurV > 0
-                && dp.SR > 0 && dp.NCH > 0)
-            {
-                uint64_t framesLeft = RecordingTiming::silenceFramesUntil(rtV + ThisDurV, rtA, (uint32_t)dp.SR);
-                while (framesLeft > 0)
-                {
-                    const size_t frames = (size_t)std::min<uint64_t>(framesLeft, audioBlockFrames);
-                    AudioBlock silence;
-                    silence.data.assign(frames * (size_t)dp.NCH * 2, 0);
-                    silence.dur = (unsigned long long)frames * 10000000ull / (unsigned long long)dp.SR;
-                    silence.synthetic = true;
-                    audioBlocks.push_back(std::move(silence));
-                    framesLeft -= frames;
-                }
-            }
-
-            for (auto& block : audioBlocks)
-            {
-                CComPtr<IMFMediaBuffer> pAudioBuffer = NULL;
-                hr = MFCreateMemoryBuffer((DWORD)block.data.size(), &pAudioBuffer);
-                if (FAILED(hr))
-                    return false;
-
-                hr = pAudioBuffer->Lock(&pData, NULL, NULL);
-                if (FAILED(hr))
-                    return false;
-
-                memcpy(pData, block.data.data(), block.data.size());
-
-                hr = pAudioBuffer->Unlock();
-                if (FAILED(hr))
-                    return false;
-
-                hr = pAudioBuffer->SetCurrentLength((DWORD)block.data.size());
-                if (FAILED(hr))
-                    return false;
-
-                CComPtr<IMFSample> pAudioSample = NULL;
-                hr = MFCreateSample(&pAudioSample);
-                if (FAILED(hr))
-                    return false;
-
-                hr = pAudioSample->AddBuffer(pAudioBuffer);
-                if (FAILED(hr))
-                    return false;
-
-                // 音频 PTS 用会话时钟：优先包尾 QPC，没有时间戳再用当前时间。
-                // 起点 = 块尾 - 本块时长；多块连续写时用 rtA 保证单调。
-                int64_t audioEndPts = block.endQpc
-                    ? clock.ToPts100ns((int64_t)block.endQpc)
-                    : clock.NowPts();
-                if (audioEndPts < 0)
-                    audioEndPts = mediaOriginPts >= 0
-                        ? mediaOriginPts + (int64_t)rtV
-                        : 0;
-                if (mediaOriginPts < 0)
-                    mediaOriginPts = audioEndPts;
-
-                int64_t audioRel = block.synthetic ? (int64_t)rtA
-                    : audioEndPts - mediaOriginPts - (int64_t)block.dur;
-                if (audioRel < 0)
-                    audioRel = 0;
-                if ((unsigned long long)audioRel > rtA)
-                    rtA = (unsigned long long)audioRel;
-
-                hr = pAudioSample->SetSampleTime(rtA);
-                if (FAILED(hr))
-                    return false;
-
-                hr = pAudioSample->SetSampleDuration(block.dur);
-                if (FAILED(hr))
-                    return false;
-
-                if (!mediaWriter.WriteAudio(pAudioSample, block.data.size()))
-                    return false;
-
-                rtA += block.dur;
-            }
-            audioBlocks.clear();
-            return true;
-        };
-
+        BYTE* pData = nullptr;
         // 「光标放大 / 光标波纹组合」：采集线程自己按帧轮询按键并驱动放大动画。
         // 不依赖 UI 的全局钩子或定时器 —— 那些在权限/远程桌面/多实例环境下不一定可用。
         cap.CursorZoom = 1.f;
@@ -2370,8 +1909,9 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
         bool gotFrame = false;
         // 视频池没有空槽时直接跳过这一帧采集，不阻塞主循环；音频继续走，
         // writer 端也会丢旧视频保最新帧。这样编码慢时不会把采集/音频一起拖死。
-        bool videoWritten = false;
-        if (dp.HasVideo && (dp.Framer || videoPool.HasFree()))
+        const bool haveSlot = dp.Framer || videoPool.HasFree();
+        if (dp.HasVideo && !haveSlot) ++dp.busyTicks;
+        if (dp.HasVideo && haveSlot)
         {
             if (cap.gdiMode)
             {
@@ -2492,10 +2032,21 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 // 抓帧并拷进内存；有裁剪区时只拷选区那一块
                 if (lDesktopResource)
                 {
-                    if (!cap.Get(lDesktopResource, dp.rx.right && dp.rx.bottom ? &dp.rx : 0,
-                            dp.lensTap.get()))
+                    // Pointer-only events still need cursor/FX composition, but the
+                    // clean desktop is identical unless the crop or output changed.
+                    if (lFrameInfo.LastMouseUpdateTime.QuadPart != 0)
+                        cap.separatePointer = lFrameInfo.PointerPosition.Visible != FALSE;
+                    RECT lensRegion{};
+                    const bool needPixels = !cap.hasDupPixels || lFrameInfo.LastPresentTime.QuadPart != 0
+                        || !EqualRect(&dp.rx, &cap.pixelCrop)
+                        || (dp.lensTap && dp.lensTap->wanted(lensRegion));
+                    gotFrame = !needPixels || cap.Get(lDesktopResource,
+                        dp.rx.right && dp.rx.bottom ? &dp.rx : nullptr, dp.lensTap.get());
+                    cap.hasDupPixels = gotFrame;
+                    cap.pixelCrop = dp.rx;
+                    cap.lDeskDupl->ReleaseFrame();
+                    if (!gotFrame)
                         break;
-                    gotFrame = true;
                 }
             }
 
@@ -2556,7 +2107,10 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
             {
                 videoSlot = videoPool.Acquire();
                 if (videoSlot < 0)
+                {
+                    hr = E_OUTOFMEMORY;
                     break;
+                }
                 frameBuffer = videoPool.Buffer(videoSlot);
                 frameSample = videoPool.Sample(videoSlot);
                 if (!frameBuffer || !frameSample)
@@ -2587,7 +2141,10 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 : cap.monRect.left + ((dp.rx.right && dp.rx.bottom) ? dp.rx.left : 0);
             const int frameOriginY = cap.gdiMode ? cap.gdiRect.top
                 : cap.monRect.top + ((dp.rx.right && dp.rx.bottom) ? dp.rx.top : 0);
-            const bool drawCursor = dp.Cursor && !cursorHidden && cursorShot.visible && cursorShot.valid;
+            // A duplication surface can already contain the system pointer (e.g. software trails).
+            // Only overlay a second cursor when DXGI reports a separate, visible hardware pointer.
+            const bool cursorNeedsOverlay = cap.gdiMode || !cap.hasDupPixels || cap.separatePointer;
+            const bool drawCursor = dp.Cursor && cursorNeedsOverlay && !cursorHidden && cursorShot.visible && cursorShot.valid;
             // 只取一次快照，保证 HDR/SDR 出口使用同一批单击位置和时间戳。
             MagnifierDraw::ClickOverlayFrame clickOverlay;
             {
@@ -2602,13 +2159,23 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
             }
             // 高亮圆必须和**这一帧里的光标**同位置：UI 侧同步过来的是最近一次 16ms 轮询的
             // 光标，比帧时刻晚一点；快速挥动时视频里的高亮会明显落在光标后面。
-            if (mouseFxFrame.highlight) {
+            if (!mouseFxFrame.enabled || !mouseFxFrame.trail) captureTrail = {};
+            if (mouseFxFrame.enabled && (mouseFxFrame.highlight || mouseFxFrame.trail)) {
                 const POINT anchor = cursorShot.valid ? cursorShot.pos : cursorPos;
                 float ox = 0.f, oy = 0.f;
                 cursorTracker.bodyOffset(ox, oy);
                 mouseFxFrame.highlightCenter = POINT{ anchor.x + (LONG)ox, anchor.y + (LONG)oy };
+                if (mouseFxFrame.trail) {
+                    captureTrail.width = mouseFxFrame.trailData.width;
+                    captureTrail.lifeMs = mouseFxFrame.trailData.lifeMs;
+                    const int64_t now = GetTickCount64();
+                    LaserStroke::addPoint(captureTrail, float(anchor.x) + ox, float(anchor.y) + oy, now);
+                    mouseFxFrame.trail = LaserStroke::visible(captureTrail, now);
+                    if (mouseFxFrame.trail) mouseFxFrame.trailData = captureTrail;
+                }
             }
-            const auto drawMouseFx = [&](std::vector<BYTE>& buf) {
+
+            const auto drawMouseFx = [&](std::span<BYTE> buf) {
                 if (!mouseFxFrame.enabled || (!mouseFxFrame.trail && !mouseFxFrame.highlight))
                     return;
                 std::vector<BYTE> fx;
@@ -2632,42 +2199,56 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 lens.zoom = dp.LocalMagnifierZoom.load(std::memory_order_relaxed);
             }
             const float cursorZoom = (std::max)(1.f, cap.CursorZoom);
-            // 先把这一帧整理成一份干净的 BGRA 输出缓冲（cap.sdrBuf）：HDR 走色调映射，
-            // SDR 直接拷原图。之后所有叠画只写这份缓冲，抓到的原图（cap.buf）保持只读 ——
-            // 遇到「这一拍没有新帧」（AcquireNextFrame 超时跳拍）重新合成时，才不会把上一拍
-            // 已经画好的特效再叠一次；镜头也不会从自己刚画出来的结果取景（越拖越糊）。
+            // Keep cap.buf clean for a static desktop. At native SDR size the
+            // encoder input itself is the compositing target, saving one full-frame copy.
+            const bool scaled = encW != wi || encH != he;
+            std::span<BYTE> pixels(pData, VideoBufferSize);
             if (cap.InHDR != DXGI_FORMAT_UNKNOWN)
             {
                 if (!cap.toneMapHdrToBgra(wi, he))
+                {
+                    frameBuffer->Unlock();
                     break;
+                }
+                pixels = cap.sdrBuf;
             }
             else
             {
-                if (cap.sdrBuf.size() != cap.buf.size())
+                const size_t sourceBytes = (size_t)wi * he * 4;
+                if (cap.buf.size() != sourceBytes || (!scaled && pixels.size() != sourceBytes))
+                {
+                    frameBuffer->Unlock();
+                    hr = MF_E_INVALIDMEDIATYPE;
+                    break;
+                }
+                if (scaled)
+                {
                     cap.sdrBuf.resize(cap.buf.size());
-                memcpy(cap.sdrBuf.data(), cap.buf.data(), cap.buf.size());
+                    pixels = cap.sdrBuf;
+                }
+                memcpy(pixels.data(), cap.buf.data(), cap.buf.size());
             }
             // 屏幕上那个圆形镜头也从这帧干净画面取景（见 LensSceneTap.h），
             // 它必须发生在叠光标/镜头之前，否则预览里会出现"镜头套镜头"。
             // 桌面复制那条已经在 Get 里按整屏取景；只有 GDI 兜底还只有裁剪块。
             if (cap.gdiMode && dp.lensTap)
-                dp.lensTap->publish(cap.sdrBuf.data(), wi, he, frameOriginX, frameOriginY, true);
+                dp.lensTap->publish(pixels.data(), wi, he, frameOriginX, frameOriginY, true);
             if (localMagnifier)
-                MagnifierDraw::draw(cap.sdrBuf, wi, he, frameOriginX, frameOriginY, lens, true);
+                MagnifierDraw::draw(pixels, wi, he, frameOriginX, frameOriginY, lens, true);
             // 高亮/线条在镜头之上、光标之下（与屏幕上的层级一致）
-            drawMouseFx(cap.sdrBuf);
+            drawMouseFx(pixels);
             // 光标在镜头之后按 1:1 补画：屏幕上是系统光标、视频里是这一份，两边一致。
             if (drawCursor)
-                CursorDraw::blend(cap.sdrBuf, wi, he, frameOriginX, frameOriginY, true,
+                CursorDraw::blend(pixels, wi, he, frameOriginX, frameOriginY, true,
                     cursorShot.pos, cursorShot, cursorZoom);
             // 单击层被排除在桌面捕获外，必须最后补画；旧系统回退时 enabled=false，不会重画。
-            MagnifierDraw::drawClickOverlay(cap.sdrBuf, wi, he,
+            MagnifierDraw::drawClickOverlay(pixels, wi, he,
                 frameOriginX, frameOriginY, clickOverlay, true);
-            if (encW != wi || encH != he)
+            if (scaled)
                 // 「视频质量」缩到目标分辨率后再交给编码器
-                scaleBGRABox(cap.sdrBuf.data(), wi, he, (BYTE*)pData, encW, encH);
-            else
-                memcpy(pData, cap.sdrBuf.data(), (size_t)VideoBufferSize);
+                scaleBGRABox(pixels.data(), wi, he, (BYTE*)pData, encW, encH);
+            else if (pixels.data() != pData)
+                memcpy(pData, pixels.data(), (size_t)VideoBufferSize);
             if (dp.Framer)
                 hrf = dp.Framer(DXGI_FORMAT_B8G8R8A8_UNORM, wi, he, pData, (size_t)VideoBufferSize, dp.cb);
             hr = frameBuffer->Unlock();
@@ -2683,9 +2264,6 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                 if (videoSlot >= 0) videoPool.Release(videoSlot);
                 break;
             }
-
-            if (cap.lDeskDupl)
-                cap.lDeskDupl->ReleaseFrame();
 
             if (frameSample && dp.HasVideo && !dp.Framer)
             {
@@ -2707,23 +2285,20 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
                     videoPool.Release(videoSlot);
                     break;
                 }
-                videoWritten = true;
+                if (dp.framesWritten)
+                    dp.maxFrameGap = (std::max)(dp.maxFrameGap, rtV - dp.lastVideoPts);
+                dp.lastVideoPts = rtV;
                 dp.framesWritten++;
             }
         }
 
-        // 视频 sample 已经先入队，现在把这一拍排空的音频写进去。
-        // 这一拍因为视频池满没写视频时，音频也一起丢掉：MP4 交错器等不到视频会堵。
-        if (!dp.HasVideo || videoWritten)
-        {
-            if (!flushAudio())
-                break;
+        if (!dp.HasVideo && mediaOriginPts < 0) mediaOriginPts = clock.NowPts();
+        if (mediaOriginPts >= 0 && !dp.Framer) {
+            const int64_t now = dp.HasVideo ? tickPts : clock.NowPts();
+            lastAudioTarget = now - mediaOriginPts + (dp.HasVideo ? frameDur100ns : 0);
+            // Give WASAPI packets time to arrive. Silence covers only missing intervals.
+            if (!flushAudio(lastAudioTarget - 400000)) { hr = E_FAIL; break; }
         }
-        else
-        {
-            audioBlocks.clear();
-        }
-
         // EndMS 是毫秒，rtV 是 100ns，换算后再比
         auto rvx = rtV / 10000;
         if (dp.EndMS > 0 && rvx >= dp.EndMS)
@@ -2743,6 +2318,7 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     // 轨迹效果在采集线程上建的 WIC / D2D 工厂：趁 COM 还活着先放开（见 MouseFxDraw::dispose）
     MouseFxDraw::dispose();
 
+    if (!dp.UserAbort && !mediaWriter.Failed() && !flushAudio(lastAudioTarget, true)) hr = E_FAIL;
     videoPool.Stop();
     if (pSinkWriter)
     {
@@ -2758,6 +2334,8 @@ inline int DesktopCapture(DESKTOPCAPTUREPARAMS& dp)
     // 一句报错都没有。既然一帧都没写就不可能是有效视频，这里明确报错。
     // 但"刚开录就点了停止"同样是一帧都没有，那是用户自己清楚的操作，不该拿报错去打扰他 ——
     // 那种情况 MustEnd 已经立起来了，交给调用方照 framesWritten 静静收场
+    if (hr == E_FAIL) return -14;
+    if (hr == E_OUTOFMEMORY || hr == MF_E_INVALIDMEDIATYPE) return -16;
     if (dp.HasVideo && !dp.Framer && dp.framesWritten == 0 && !dp.MustEnd)
         return -15;
 	return 0;

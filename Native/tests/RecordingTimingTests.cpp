@@ -1,4 +1,5 @@
 #include "../Src/Win/RecordingTiming.h"
+#include "../Src/Win/PcmTimeline.h"
 #include <iostream>
 #include <stdexcept>
 static void check(bool value) { if(!value) throw std::runtime_error("recording timing regression"); }
@@ -13,6 +14,20 @@ int main() {
         }
         check(total==ticks*600);
     }
+    // A source vanishes for 3.89s while video is running, then returns.
+    RecordingAudio::Endpoint endpoint;
+    const int rate = 44100;
+    const int64_t resumed = RecordingAudio::frameAt(38900000, rate);
+    int16_t stereo[] = {100, -100, 200, -200, 300, -300};
+    endpoint.push(0, stereo, 3, 2, rate);
+    endpoint.push(resumed, stereo, 3, 2, rate);
+    std::vector<int32_t> pcm(2 * (resumed + 1), 0);
+    endpoint.mix(0, resumed + 1, 2, pcm);
+    check(pcm[1] == -100 && pcm[4] == 300 && pcm[resumed * 2] == 100);
+    for (size_t i = 6; i < resumed * 2; ++i) check(pcm[i] == 0);
+    pcm.assign(4, 0);
+    endpoint.mix(resumed + 1, 2, 2, pcm);
+    check(pcm[0] == 200 && pcm[3] == -300);
     using RecordingTiming::silenceFramesUntil;
     check(silenceFramesUntil(333333,0,48000)==1600);
     check(silenceFramesUntil(400000,0,48000)==1920);

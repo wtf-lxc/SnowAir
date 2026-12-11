@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "../Win/WinCap.h"
+#include "../Win/WinPin.h"
 #include "../Lang.h"
 #include "../Setting.h"
 #include "../Util.h"
@@ -1146,11 +1147,10 @@ ToolOcr::ToolOcr(Ling::WinBase* host, OcrResult result, bool translateMode,
 	onMouseDown.add([this](POINT pos, bool isRight) {
 		if (isRight) {
 			// 右键先收起结果面板（贴图宿主保留自己的右键菜单）
-			if (!pinOverlay_ && onDismiss_) onDismiss_();
+			if (pinOverlay_) pinOverlay_->onMouseDown(pos, true);
+			else if (onDismiss_) onDismiss_();
 			return;
 		}
-		// 贴图上方的宿主控件（锁定/编辑/关闭）：压在浮层最上面，点击要先交给它
-		if (pinOverlay_ && chromeDown_ && chromeDown_(pos)) return;
 		// 点在上方悬浮按钮上：交给按钮自己处理，不参与"双击复制结果"，
 		// 否则双击「对比」会直接复制并退出截图，而不是切换原图浮窗。
 		// 必须放在最前面：文本重排分支里也有双击判定，会把它盖掉。
@@ -1329,8 +1329,12 @@ ToolOcr::ToolOcr(Ling::WinBase* host, OcrResult result, bool translateMode,
 	});
 	// 翻译：译文折行后整段可能超出选区，滚轮上下滚动（不画滚动条）。
 	// 贴图宿主不接管 —— 滚轮要留给贴图缩放。
-	onMouseWheel.add([this](POINT, float space) {
-		if (!translateMode_ || pinOverlay_ || trMaxScroll_ <= 0.f) return;
+	onMouseWheel.add([this](POINT pos, float space) {
+		if (pinOverlay_) {
+			pinOverlay_->onMouseWheel(pos, space);
+			return;
+		}
+		if (!translateMode_ || trMaxScroll_ <= 0.f) return;
 		trScrollY_ = std::clamp(trScrollY_ - space, 0.f, trMaxScroll_);
 		for (size_t i = 0; i < trBoxes_.size() && i < trTops_.size(); ++i)
 			trBoxes_[i]->setPosition(Ling::Edge::Top, (trTops_[i] - trScrollY_) / dpi);
@@ -1445,9 +1449,7 @@ void ToolOcr::onCreated()
 		tip->bind(copyBtn, Lang::get(L"ocr.copy"));
 		tip->bind(compareBtn, Lang::get(L"ocr.compare"));
 	}
-	// 两种宿主都用同一个轮询：贴图模式在浮层里收不到贴图的鼠标事件，
-	// 靠它把光标位置转给宿主更新控件悬停态（见 updateButtonsHover）。
-	setTimer(kHoverPollMs, kHoverTimerId);
+	if (!pinOverlay_) setTimer(kHoverPollMs, kHoverTimerId);
 
 	bannerNode = body->makeChild<Ling::Node>();
 	bannerNode->setPositionType(Ling::Position::Absolute);
@@ -1500,15 +1502,7 @@ void ToolOcr::resetLongPress()
 void ToolOcr::updateButtonsHover()
 {
 	if (exporting_) return;
-	if (pinOverlay_) {
-		// 贴图模式：把光标（换算成宿主客户区坐标）交给宿主，由宿主决定控件显隐与高亮
-		if (!hwnd || !chromeHover_) return;
-		POINT pt{};
-		GetCursorPos(&pt);
-		ScreenToClient(hwnd, &pt);
-		chromeHover_(pt);
-		return;
-	}
+	if (pinOverlay_) return;
 	if (!hwnd || !copyBtn) return;
 	POINT pt{};
 	GetCursorPos(&pt);
@@ -3857,19 +3851,13 @@ std::wstring ToolOcr::selectedText() const
 void ToolOcr::layout()
 {
 	Ling::WinBase::layout();
-	// 标注/控件镜像层：两个窗口无法互相穿插，把宿主的内容镜像到本窗口顶层。
-	// 控件画在标注之后（同一层里最后画），保证锁定/编辑/关闭永远在文字与标注之上。
-	if (annotCanvas_ && hasMask_ && (annotPainter_ || chromePainter_ || boxSelecting_)) {
+	if (annotCanvas_ && hasMask_ && (annotPainter_ || pinOverlay_ || boxSelecting_)) {
 		auto* ctx = annotCanvas_->startPaint();
 		if (ctx) {
 			ctx->Clear(0);
 			if (annotPainter_) {
 				ctx->SetTransform(D2D1::Matrix3x2F::Translation(-maskRect_.left, -maskRect_.top));
 				annotPainter_(ctx);
-			}
-			if (chromePainter_) {
-				ctx->SetTransform(D2D1::Matrix3x2F::Identity());
-				chromePainter_(ctx);
 			}
 			if (boxSelecting_) {
 				ctx->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -3957,7 +3945,6 @@ BOOL ToolOcr::setCursor()
 		POINT p{};
 		GetCursorPos(&p);
 		ScreenToClient(hwnd, &p);
-		if (pinOverlay_ && chromeHit_ && chromeHit_(p)) return Ling::WinBase::setCursor();
 		if (buttonsShown_ && ((copyBtn && copyBtn->isPosIn(p)) || (compareBtn && compareBtn->isPosIn(p))))
 			return Ling::WinBase::setCursor();
 		if (reflow_) return Ling::WinBase::setCursor();
@@ -3977,10 +3964,10 @@ LRESULT ToolOcr::onHitTest(const POINT screenPos)
 	//   · 文字行本身 + 8px 外扩 → 归 OCR（文字拖选 / 行边起手框选）；
 	//   · 远处空白 → 穿透给贴图，正常拖动移位、缩放；
 	//   · 任意空白想框选时按住 Ctrl 拖，浮层才临时接收整块面板。
-	if (pinOverlay_ && chromeHit_ && chromeHit_(client)) return HTCLIENT;
 	if (buttonsShown_ && ((copyBtn && copyBtn->isPosIn(client)) || (compareBtn && compareBtn->isPosIn(client))))
 		return HTCLIENT;
 	if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) return HTCLIENT;
+	if (pinOverlay_->isCompactPin()) return HTTRANSPARENT;
 	if (nearTextBand(client)) return HTCLIENT;
 	return HTTRANSPARENT;
 }

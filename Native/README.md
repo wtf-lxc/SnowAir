@@ -28,7 +28,7 @@
 
 ## 构建说明
 
-本 fork 可用 CMake 构建，完整步骤和固定依赖版本见 [Windows 构建说明](../docs/windows-build.md)。输出 `SnowAir-Compat-0.1.32.10.exe`，保留原版 Lite 应用源码和功能入口。原 `.slnx/.vcxproj` 仍是上游私有依赖构建路线，请使用 CMake。
+本 fork 可用 CMake 构建，完整步骤和固定依赖版本见 [Windows 构建说明](../docs/windows-build.md)。输出 `SnowAir-Compat-0.1.32.15.exe`，保留原版 Lite 应用源码和功能入口。原 `.slnx/.vcxproj` 仍是上游私有依赖构建路线，请使用 CMake。
 
 本目录是 Windows 专用实现；macOS 原生端尚未实现。环境准备见 [macOS 开发与编译准备](../docs/macos-build.md)，功能范围见 [macOS 移植基线](../docs/macos-port.md)。
 
